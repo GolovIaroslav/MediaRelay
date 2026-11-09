@@ -12,7 +12,6 @@ import time
 from urllib.parse import urlsplit
 
 import requests
-from gallery_dl.extractor.instagram import id_from_shortcode
 
 MAX_BYTES = 48 * 1024 * 1024
 MAX_METADATA = 512 * 1024
@@ -20,6 +19,15 @@ MAX_ITEMS = 10
 MAX_DURATION = 90
 TIMEOUT = (8, 18)
 _SHORTCODE = re.compile(r"[A-Za-z0-9_-]{5,40}\Z")
+_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+
+def _shortcode_media_id(shortcode):
+    """Decode Instagram's URL-safe base64 media identifier."""
+    value = 0
+    for char in shortcode:
+        value = value * 64 + _ALPHABET.index(char)
+    return value
 
 
 class InstagramFetchFailure(Exception):
@@ -51,7 +59,7 @@ def _api_json(url, cookies):
     if not _SHORTCODE.fullmatch(shortcode):
         raise InstagramFetchFailure("unavailable")
     try:
-        media_id = id_from_shortcode(shortcode)
+        media_id = _shortcode_media_id(shortcode)
     except (TypeError, ValueError):
         raise InstagramFetchFailure("unavailable") from None
     if not isinstance(media_id, int) or not 0 < media_id < 2**63:
@@ -190,6 +198,13 @@ def download_instagram_post(url, directory, cookies):
     if not isinstance(text, str) or len(text) > 20000:
         raise InstagramFetchFailure("text_too_long")
 
+    music_candidates = [post.get("music_metadata"), post.get("music_info")]
+    clips = post.get("clips_metadata")
+    if isinstance(clips, dict):
+        music_candidates.append(clips.get("music_info"))
+    music_seen = any(isinstance(info, dict) and bool(info)
+                     for info in music_candidates)
+
     deadline = time.monotonic() + MAX_DURATION
     remaining = MAX_BYTES
     files = []
@@ -200,5 +215,5 @@ def download_instagram_post(url, directory, cookies):
         bytes_written = path.stat().st_size
         remaining -= bytes_written
         files.append(str(path))
-    return {"files": files, "text": text, "music_seen": False,
+    return {"files": files, "text": text, "music_seen": music_seen,
             "animations": []}

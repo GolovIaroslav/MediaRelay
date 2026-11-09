@@ -59,7 +59,7 @@ chaquopy {
         buildPython("python3.12")
         pip {
             install("yt-dlp==2026.10.26")
-            install("gallery-dl==1.32.19")
+            install("requests==2.34.2")
             install("yt-dlp-ejs==0.8.0")
         }
     }

@@ -30,17 +30,15 @@ class EngineProbeTests(unittest.TestCase):
         self.assertEqual(result["format_count"], 2)
         self.assertEqual(result["downloaded_bytes"], 0)
 
-    @patch("probes.engine_probe._run")
-    def test_gallery_get_urls_not_download(self, runner):
-        runner.return_value = subprocess.CompletedProcess(
-            args=[], returncode=0,
-            stdout="https://cdn.example/img1.jpg\nhttps://cdn.example/img2.jpg\n", stderr="")
+    @patch("probes.engine_probe._x_metadata")
+    def test_x_embed_metadata_reads_only_public_json(self, metadata):
+        metadata.return_value = (
+            "Public tweet", [{"type": "photo"}, {"type": "video"}], None
+        )
         link = parse_share_text("https://x.com/user/status/604341487988576256")
         result = live_metadata(link)
-        command = runner.call_args.args[0]
-        self.assertIn("--get-urls", command)
-        self.assertIn("--config-ignore", command)
-        self.assertIn("extractor.twitter.text-tweets=true", command)
+        metadata.assert_called_once_with("604341487988576256")
+        self.assertEqual(result["status"], "media_urls_ok")
         self.assertEqual(result["media_count"], 2)
         self.assertEqual(result["downloaded_bytes"], 0)
 

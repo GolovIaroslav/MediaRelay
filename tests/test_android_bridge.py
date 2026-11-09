@@ -16,11 +16,19 @@ import mediarelay_bridge
 
 
 class AndroidBridgeTests(unittest.TestCase):
+    def test_android_build_never_bundles_gallery_dl(self):
+        gradle = (Path(__file__).resolve().parents[1] /
+                  "app/build.gradle.kts").read_text()
+        self.assertNotIn('install("gallery-dl', gradle)
+        self.assertIn('install("requests==2.34.2")', gradle)
+
     def test_extractors_load_offline(self):
         report = json.loads(mediarelay_bridge.capabilities())
         self.assertEqual(report["status"], "imports_ok")
         self.assertEqual(report["yt_dlp_version"], "2026.10.26")
-        self.assertEqual(report["gallery_dl_version"], "1.32.19")
+        self.assertEqual(report["extractor_backends"], {
+            "instagram": "instagram-rest", "x": "x-syndication", "youtube": "yt-dlp",
+        })
         self.assertEqual(report["recognized"], {
             "instagram": True, "x": True, "youtube": True
         })
@@ -160,7 +168,7 @@ class AndroidBridgeTests(unittest.TestCase):
         result = json.loads(mediarelay_bridge.capabilities())
         self.assertEqual(set(result), {
             "status", "python_version", "yt_dlp_version",
-            "gallery_dl_version", "recognized"
+            "extractor_backends", "recognized"
         })
 
 

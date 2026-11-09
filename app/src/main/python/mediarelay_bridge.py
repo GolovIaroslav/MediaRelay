@@ -6,7 +6,9 @@ from importlib.metadata import version
 
 
 def capabilities():
-    from gallery_dl import extractor as gallery_extractor
+    import mediarelay_instagram
+    import mediarelay_x_syndication
+    from share_intake import parse_share_text
     from yt_dlp.extractor.youtube import YoutubeIE
 
     checks = (
@@ -18,7 +20,7 @@ def capabilities():
         name: (
             bool(YoutubeIE.suitable(url))
             if name == "youtube"
-            else bool(gallery_extractor.find(url))
+            else parse_share_text(url).platform == name
         )
         for name, url in checks
     }
@@ -27,7 +29,11 @@ def capabilities():
             "status": "imports_ok" if all(recognized.values()) else "extractor_missing",
             "python_version": sys.version.split()[0],
             "yt_dlp_version": version("yt-dlp"),
-            "gallery_dl_version": version("gallery-dl"),
+            "extractor_backends": {
+                "instagram": "instagram-rest",
+                "x": "x-syndication",
+                "youtube": "yt-dlp",
+            },
             "recognized": recognized,
         },
         sort_keys=True,

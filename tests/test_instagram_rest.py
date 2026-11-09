@@ -53,6 +53,11 @@ class InstagramRestTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
+    def test_shortcode_decode_uses_urlsafe_alphabet(self):
+        self.assertEqual(instagram._shortcode_media_id("AABBBCCDD"), 69810528451)
+        self.assertEqual(instagram._shortcode_media_id("A-"), 62)
+        self.assertEqual(instagram._shortcode_media_id("A_"), 63)
+
     def test_auth_fallback_downloads_original_mp4_and_caption_without_leaking_cookies(self):
         calls = []
         session = "csrftoken=abc; sessionid=PRIVATE_SESSION"
@@ -64,9 +69,7 @@ class InstagramRestTests(unittest.TestCase):
             self.assertEqual(url, CDN)
             return FakeResponse(MP4)
 
-        with patch.object(downloader, "_gallery_download",
-                          side_effect=RuntimeError("extractor unavailable")), \
-                patch.object(instagram.requests, "get", side_effect=get):
+        with patch.object(instagram.requests, "get", side_effect=get):
             report = downloader.download_share(REEL, str(self.root), "", session)
         data = json.loads(report)
         self.assertEqual(data["status"], "ready")
@@ -84,9 +87,7 @@ class InstagramRestTests(unittest.TestCase):
         def get(url, **kwargs):
             self.assertEqual(url, API)
             return FakeResponse(api([{"url": evil, "width": 640, "height": 360}]))
-        with patch.object(downloader, "_gallery_download",
-                          side_effect=RuntimeError("unavailable")), \
-                patch.object(downloader, "_video_download",
+        with patch.object(downloader, "_video_download",
                              side_effect=RuntimeError("fallback unavailable")), \
                 patch.object(instagram.requests, "get", side_effect=get) as requests:
             result = json.loads(downloader.download_share(
@@ -108,9 +109,7 @@ class InstagramRestTests(unittest.TestCase):
                 return FakeResponse(b"", length=49 * 1024 * 1024)
             self.assertEqual(url, SMALL_CDN)
             return FakeResponse(MP4)
-        with patch.object(downloader, "_gallery_download",
-                          side_effect=RuntimeError("unavailable")), \
-                patch.object(instagram.requests, "get", side_effect=get):
+        with patch.object(instagram.requests, "get", side_effect=get):
             data = json.loads(downloader.download_share(
                 REEL, str(self.root), "", "sessionid=PRIVATE_SESSION"))
         self.assertEqual(data["status"], "ready")
@@ -118,14 +117,42 @@ class InstagramRestTests(unittest.TestCase):
         self.assertEqual(calls, [API, CDN, SMALL_CDN])
 
     def test_anonymous_fallback_never_uses_rest(self):
-        with patch.object(downloader, "_gallery_download",
-                          side_effect=RuntimeError("unavailable")), \
-                patch.object(downloader, "_video_download",
+        with patch.object(downloader, "_video_download",
                              side_effect=RuntimeError("unavailable")), \
                 patch.object(instagram, "download_instagram_post") as rest:
             data = json.loads(downloader.download_share(REEL, str(self.root)))
         self.assertEqual(data["status"], "unavailable")
         rest.assert_not_called()
+
+    def test_photo_music_metadata_is_reported_only_when_present(self):
+        image = "https://scontent.cdninstagram.com/photo.jpg"
+        page = "https://www.instagram.com/p/AABBBCCDD/"
+        for music, expected in (({"music_info": {"title": "Licensed audio"}}, True),
+                                ({}, False)):
+            with self.subTest(music=bool(music)):
+                payload = json.dumps({"status": "ok", "items": [{
+                    "caption": {"text": "Original caption"},
+                    "music_metadata": music,
+                    "image_versions2": {"candidates": [{"url": image}]},
+                }]}).encode()
+                def get(url, **kwargs):
+                    if url == API:
+                        self.assertIn("Cookie", kwargs["headers"])
+                        return FakeResponse(payload)
+                    self.assertEqual(url, image)
+                    self.assertNotIn("Cookie", kwargs["headers"])
+                    return FakeResponse(b"\xff\xd8TESTPHOTO")
+                with patch.object(instagram.requests, "get", side_effect=get):
+                    result = json.loads(downloader.download_share(
+                        page, str(self.root), "", "sessionid=TEMP_SESSION"))
+                self.assertEqual(result["status"], "ready")
+                self.assertIs(result["music_omitted"], expected)
+                self.assertEqual(result["text"], "Original caption")
+                self.assertNotIn("TEMP_SESSION", json.dumps(result))
+                for item in self.root.iterdir():
+                    if item.is_dir():
+                        import shutil
+                        shutil.rmtree(item)
 
     def test_video_url_validation_is_strict(self):
         self.assertTrue(instagram._media_url(CDN))
@@ -156,9 +183,7 @@ class InstagramRestTests(unittest.TestCase):
             self.assertNotIn("Cookie", kwargs["headers"])
             return FakeResponse(downloads[url])
 
-        with patch.object(downloader, "_gallery_download",
-                          side_effect=RuntimeError("unavailable")), \
-                patch.object(instagram.requests, "get", side_effect=get):
+        with patch.object(instagram.requests, "get", side_effect=get):
             result = json.loads(downloader.download_share(
                 REEL, str(self.root), "", "sessionid=PRIVATE_SESSION"))
         self.assertEqual(result["status"], "ready")

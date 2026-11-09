@@ -4,21 +4,19 @@ This module never sends to Telegram, reads account credentials, or saves to a ga
 Only pass an Android application-private cache directory from trusted Kotlin code.
 """
 
-from collections import defaultdict
 from pathlib import Path
 import json
 import os
 import re
 import shutil
-from threading import Lock
 from uuid import uuid4
 
 from share_intake import parse_share_text, preferred_engines
+from mediarelay_x_syndication import download_x_post
 
 MAX_TOTAL_BYTES = 48 * 1024 * 1024
 MANUAL_MAX_BYTES = 192 * 1024 * 1024
 MAX_ITEMS = 10
-_GALLERY_LOCK = Lock()
 
 
 def _instagram_cookies(header):
@@ -69,72 +67,13 @@ def _validated_files(directory, download_order=None, max_bytes=MAX_TOTAL_BYTES):
         if total > max_bytes:
             raise TransferFailure("too_large")
     if download_order is not None and len(files) > 1:
-        # gallery-dl's after hook follows the extractor's URL order.
+        # Follow the verified metadata order, not lexicographic filenames.
         actual = {item.resolve(): item for item in files}
         ordered = [Path(name).resolve() for name in download_order]
         if len(ordered) != len(files) or len(set(ordered)) != len(files) or set(ordered) != set(actual):
             raise TransferFailure("unverified_order")
         files = [actual[path] for path in ordered]
     return files
-
-
-def _gallery_download(url, directory, per_file_cap, item_cap, instagram_cookies=None):
-    from gallery_dl import config, job
-
-    with _GALLERY_LOCK:
-        config.clear()
-        try:
-            config.set(("extractor",), "base-directory", str(directory))
-            config.set(("extractor",), "directory", [])
-            config.set(("extractor",), "file-range", f"1-{item_cap}")
-            config.set(("extractor",), "filesize-max", per_file_cap)
-            config.set(("extractor",), "timeout", 15)
-            config.set(("extractor",), "retries", 1)
-            config.set(("extractor",), "sleep", 0)
-            config.set(("extractor", "twitter"), "text-tweets", True)
-            if instagram_cookies and "www.instagram.com/" in url:
-                config.set(("extractor", "instagram"), "cookies", instagram_cookies)
-            downloaded = []
-            animations = []
-            body = []
-            music_seen = []
-            def remember_post(pathfmt):
-                metadata = pathfmt.kwdict
-                # Instagram publishes the original caption as "description";
-                # X exposes the post body as "content" (not image alt text).
-                value = (metadata.get("description") if "instagram.com" in url
-                         else metadata.get("content"))
-                if isinstance(value, str) and value.strip() and not body:
-                    body.append(value)
-                # Instagram's extractor exposes these only when music metadata exists.
-                if metadata.get("audio_title") or metadata.get("audio_artist"):
-                    music_seen.append(True)
-
-            def remember_download(pathfmt):
-                downloaded.append(pathfmt.path)
-                # Twitter serves animated GIFs as silent MP4. The extension
-                # alone cannot distinguish a GIF from an ordinary X video.
-                if ("x.com" in url and pathfmt.kwdict.get("type") == "animated_gif"
-                        and Path(pathfmt.path).suffix.lower() == ".mp4"):
-                    animations.append(pathfmt.path)
-
-            task = job.DownloadJob(url)
-            # Capture source metadata and finalized files in the same extraction pass.
-            task.hooks = defaultdict(list)
-            task.register_hooks({
-                "post": remember_post,
-                "after": remember_download,
-            })
-            status = task.run()
-        finally:
-            config.clear()
-
-    if status:
-        raise TransferFailure("extractor_failed")
-    return {
-        "files": downloaded, "text": body[0] if body else "",
-        "music_seen": bool(music_seen), "animations": animations,
-    }
 
 
 def _native_quickjs(path):
@@ -235,46 +174,26 @@ def download_share(shared_text, cache_root, native_quickjs="", instagram_cookie_
         authenticated = (_instagram_cookies(instagram_cookie_header)
                          if link.platform == "instagram" else {})
         engines = preferred_engines(link)
-        if authenticated and link.kind == "reel":
-            engines = ("gallery-dl", "yt-dlp")
         if authenticated and link.platform == "instagram" and link.kind in {
                 "reel", "photo_or_post"}:
-            # Instagram's REST API responds with media even when gallery-dl's
-            # extractor fails. Use the authenticated, bounded fallback before
-            # yt-dlp, which has no access to the WebView session.
-            engines = ("gallery-dl", "instagram-rest", "yt-dlp")
+            engines = ("instagram-rest", "yt-dlp")
         for engine in engines:
             try:
                 download_order = None
                 body = ""
                 music_seen = False
                 animations = []
-                if engine in {"gallery-dl", "instagram-rest"}:
-                    # Instagram's original video variants can exceed 12 MiB.
-                    # The old per-file cap silently skipped otherwise valid
-                    # Reels. The existing 48 MiB total cap still applies to
-                    # the completed private download/album.
-                    cap = (MAX_TOTAL_BYTES if link.platform == "instagram"
-                           else 12 * 1024 * 1024)
-                    count = MAX_ITEMS if (
-                        link.platform == "instagram" and link.kind != "reel"
-                    ) else 4
-                    if engine == "instagram-rest":
+                if engine in {"instagram-rest", "x-syndication"}:
+                    if engine == "x-syndication":
+                        media = download_x_post(link.url, directory)
+                    else:
                         from mediarelay_instagram import download_instagram_post
-                        gallery = download_instagram_post(
+                        media = download_instagram_post(
                             link.url, directory, authenticated)
-                    elif authenticated:
-                        gallery = _gallery_download(link.url, directory, cap, count, authenticated)
-                    else:
-                        gallery = _gallery_download(link.url, directory, cap, count)
-                    if isinstance(gallery, dict):
-                        download_order = gallery["files"]
-                        music_seen = gallery.get("music_seen") is True
-                        animations = gallery.get("animations", [])
-                        if link.platform in {"x", "instagram"}:
-                            body = gallery.get("text", "")
-                    else:
-                        download_order = gallery
+                    download_order = media["files"]
+                    music_seen = media.get("music_seen") is True
+                    animations = media.get("animations", [])
+                    body = media.get("text", "")
                     if not isinstance(body, str) or len(body) > 20000:
                         raise TransferFailure("text_too_long")
                 else:

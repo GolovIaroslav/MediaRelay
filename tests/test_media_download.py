@@ -23,6 +23,8 @@ class DownloadContracts(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
+
+
     def test_rejects_untrusted_input_without_writes(self):
         report = json.loads(transfer.download_share(
             "https://twitter.com.evil.test/a/status/604341487988576256", str(self.root)))
@@ -42,211 +44,17 @@ class DownloadContracts(unittest.TestCase):
             with self.subTest(invalid=invalid[:12]):
                 self.assertEqual(transfer._instagram_cookies(invalid), {})
 
-    @patch.object(transfer, "_gallery_download")
-    def test_instagram_authenticated_reel_uses_gallery_first_without_echoing_cookie(self, gallery):
-        seen = []
-        def fake(*args):
-            seen.append(args)
-            file = args[1] / "insta.mp4"
-            file.write_bytes(b"authenticated video")
-            return {"files": [file], "text": "IG text", "music_seen": False,
-                    "animations": []}
-        gallery.side_effect = fake
-        header = "csrftoken=test; sessionid=private_session_value"
-        report = transfer.download_share(
-            "https://www.instagram.com/reel/AABBBCCDD/", str(self.root),
-            "", header
-        )
-        data = json.loads(report)
-        self.assertEqual(data["status"], "ready")
-        self.assertEqual(data["engine"], "gallery-dl")
-        self.assertEqual(seen[0][4], {
-            "csrftoken": "test", "sessionid": "private_session_value"
-        })
-        self.assertNotIn("private_session_value", report)
 
-    @patch.object(transfer, "_gallery_download")
-    def test_instagram_reel_over_old_twelve_megabyte_limit_is_accepted(self, gallery):
-        def fake(url, directory, size_cap, item_cap):
-            self.assertEqual(size_cap, transfer.MAX_TOTAL_BYTES)
-            self.assertEqual(item_cap, 4)
-            video = directory / "large-reel.mp4"
-            with video.open("wb") as stream:
-                stream.truncate(13 * 1024 * 1024)
-            return {"files": [video], "text": "", "music_seen": False,
-                    "animations": []}
-        gallery.side_effect = fake
-        data = json.loads(transfer.download_share(
-            "https://www.instagram.com/reel/AABBBCCDD/", str(self.root)
-        ))
-        self.assertEqual(data["status"], "ready")
-        self.assertEqual(data["total_bytes"], 13 * 1024 * 1024)
 
-    @patch.object(transfer, "_gallery_download")
-    def test_instagram_cookie_never_leaks_to_x_extractor(self, gallery):
-        def fake(*args):
-            self.assertEqual(len(args), 4)
-            (args[1] / "photo.jpg").write_bytes(b"photo")
-        gallery.side_effect = fake
-        report = transfer.download_share(
-            X_URL, str(self.root), "", "sessionid=IG_PRIVATE"
-        )
-        self.assertEqual(json.loads(report)["status"], "ready")
-        self.assertNotIn("IG_PRIVATE", report)
 
-    @patch.object(transfer, "_gallery_download")
-    def test_gallery_result_has_only_private_files(self, gallery):
-        def write_image(url, directory, per_file_cap, count):
-            (directory / "photo.jpg").write_bytes(b"image")
-        gallery.side_effect = write_image
-        report = json.loads(transfer.download_share(X_URL, str(self.root)))
-        self.assertEqual(report["status"], "ready")
-        self.assertEqual(report["engine"], "gallery-dl")
-        self.assertEqual(report["total_bytes"], 5)
-        self.assertEqual(Path(report["cache_dir"]).parent, self.root)
-        self.assertEqual(Path(report["files"][0]).parent, Path(report["cache_dir"]))
-        self.assertTrue(Path(report["files"][0]).is_relative_to(self.root))
-        self.assertEqual(report["source"], "https://x.com/i/status/604341487988576256")
-        self.assertEqual(len(list(self.root.iterdir())), 1)
 
-    @patch.object(transfer, "_gallery_download")
-    def test_album_files_follow_extractor_order_not_alphabetical(self, gallery):
-        order = ("photo1.jpg", "photo2.jpg", "photo10.jpg")
-        def fake_gallery(url, directory, size, limit):
-            for name in order:
-                (directory / name).write_bytes(name.encode())
-            return [directory / name for name in order]
-        gallery.side_effect = fake_gallery
-        report = json.loads(transfer.download_share(X_URL, str(self.root)))
-        self.assertEqual(report["status"], "ready")
-        self.assertEqual([Path(f).name for f in report["files"]], list(order))
-        self.assertNotEqual(list(order), sorted(order))
 
-    @patch.object(transfer, "_video_download", side_effect=RuntimeError("fallback disabled"))
-    @patch.object(transfer, "_gallery_download")
-    def test_album_rejects_missing_or_foreign_order_instead_of_guessing(self, gallery, video):
-        for observed in ([], ["photo1.jpg"], ["photo1.jpg", "ghost.jpg"],
-                         ["photo1.jpg", "photo1.jpg"]):
-            with self.subTest(order=observed):
-                def fake_gallery(url, directory, size, limit):
-                    (directory / "photo1.jpg").write_bytes(b"one")
-                    (directory / "photo2.jpg").write_bytes(b"two")
-                    return [directory / name for name in observed]
-                gallery.side_effect = fake_gallery
-                report = json.loads(transfer.download_share(X_URL, str(self.root)))
-                self.assertEqual(report["status"], "unavailable")
-                self.assertEqual(list(self.root.iterdir()), [])
 
-    def test_gallery_download_registers_after_hook(self):
-        from gallery_dl import config, job
-        class FakeJob:
-            def __init__(self, url):
-                self.url = url
-            def register_hooks(self, mapping):
-                self.hooks = mapping
-            def run(self):
-                class PathFmt:
-                    path = str(self.root / "fake.jpg")
-                    kwdict = {"content": "Original full X post"}
-                self.hooks["post"](PathFmt())
-                self.hooks["after"](PathFmt())
-                return 0
-        with patch.object(job, "DownloadJob", FakeJob):
-            # Bind test cache directory rather than the nested fake instance.
-            FakeJob.root = self.root
-            ordered = transfer._gallery_download(X_URL, self.root, 2000, 4)
-        self.assertEqual(ordered, {
-            "files": [str(self.root / "fake.jpg")],
-            "text": "Original full X post",
-            "music_seen": False,
-            "animations": [],
-        })
-        self.assertIsNone(config.get(("extractor",), "file-range"))
 
-    def test_gallery_hook_marks_only_explicit_music_metadata(self):
-        from gallery_dl import job
 
-        class FakeJob:
-            def __init__(self, url):
-                pass
 
-            def register_hooks(self, hooks):
-                self.hooks = hooks
 
-            def run(self):
-                class PathFmt:
-                    path = "ignored.jpg"
-                    kwdict = {"audio_title": "Original track", "description": "Post"}
 
-                self.hooks["post"](PathFmt())
-                self.hooks["after"](PathFmt())
-                return 0
-
-        with patch.object(job, "DownloadJob", FakeJob):
-            report = transfer._gallery_download(
-                "https://www.instagram.com/p/DbB2nNjkkGb/", self.root, 4000, 4
-            )
-        self.assertTrue(report["music_seen"])
-        self.assertEqual(report["text"], "Post")
-
-    def test_x_animated_gif_mp4_keeps_verified_animation_metadata(self):
-        from gallery_dl import job
-
-        class FakeJob:
-            def __init__(self, url):
-                pass
-            def register_hooks(self, hooks):
-                self.hooks = hooks
-            def run(self):
-                class PathFmt:
-                    path = str(self.root / "animated.mp4")
-                    kwdict = {"type": "animated_gif", "content": "A looping animation"}
-                self.hooks["post"](PathFmt())
-                self.hooks["after"](PathFmt())
-                return 0
-
-        FakeJob.root = self.root
-        with patch.object(job, "DownloadJob", FakeJob):
-            data = transfer._gallery_download(X_URL, self.root, 4000, 4)
-        self.assertEqual(data["animations"], [str(self.root / "animated.mp4")])
-        self.assertEqual(data["text"], "A looping animation")
-
-    @patch.object(transfer, "_gallery_download")
-    def test_x_gif_manifest_preserved_without_reencoding(self, gallery):
-        def fake(url, directory, per_file_cap, count):
-            animation = directory / "clip.mp4"
-            animation.write_bytes(b"mp4 bytes")
-            return {"files": [animation], "animations": [str(animation)],
-                    "text": "GIF post", "music_seen": False}
-        gallery.side_effect = fake
-        data = json.loads(transfer.download_share(X_URL, str(self.root)))
-        self.assertEqual(data["status"], "ready")
-        self.assertEqual(data["animations"], data["files"])
-        self.assertEqual(Path(data["files"][0]).suffix, ".mp4")
-
-    @patch.object(transfer, "_gallery_download")
-    def test_x_rejects_animations_outside_verified_download(self, gallery):
-        def fake(url, directory, per_file_cap, count):
-            file = directory / "normal.mp4"
-            file.write_bytes(b"regular video")
-            return {"files": [file], "animations": [str(directory / "other.mp4")],
-                    "text": "", "music_seen": False}
-        gallery.side_effect = fake
-        data = json.loads(transfer.download_share(X_URL, str(self.root)))
-        self.assertEqual(data["status"], "unavailable")
-        self.assertEqual(list(self.root.iterdir()), [])
-
-    @patch.object(transfer, "_gallery_download")
-    def test_instagram_post_description_is_preserved_for_separate_text(self, gallery):
-        def fake(url, directory, per_file_cap, count):
-            (directory / "picture.jpg").write_bytes(b"photo")
-            return {"files": [directory / "picture.jpg"],
-                    "text": "Original Instagram caption", "music_seen": False}
-        gallery.side_effect = fake
-        report = json.loads(transfer.download_share(
-            "https://www.instagram.com/p/DbB2nNjkkGb/", str(self.root)))
-        self.assertEqual(report["status"], "ready")
-        self.assertEqual(report["text"], "Original Instagram caption")
 
     @patch("yt_dlp.YoutubeDL")
     def test_shorts_uses_original_title_when_description_is_empty(self, youtube):
@@ -295,76 +103,11 @@ class DownloadContracts(unittest.TestCase):
         result = transfer._video_download(YT_URL, self.root)
         self.assertEqual(result, "Original video description")
 
-    @patch.object(transfer, "_gallery_download")
-    def test_instagram_music_note_only_for_metadata_with_photo(self, gallery):
-        def returned_music(url, directory, size, limit):
-            (directory / "photo.jpg").write_bytes(b"photo")
-            return {"files": [directory / "photo.jpg"], "text": "",
-                    "music_seen": True}
-        gallery.side_effect = returned_music
-        report = json.loads(transfer.download_share(
-            "https://www.instagram.com/p/DbB2nNjkkGb/", str(self.root)
-        ))
-        self.assertEqual(report["status"], "ready")
-        self.assertIs(report["music_omitted"], True)
-        self.assertEqual([Path(f).suffix for f in report["files"]], [".jpg"])
 
-    @patch.object(transfer, "_gallery_download")
-    def test_instagram_does_not_claim_music_loss_without_evidence(self, gallery):
-        def returned_photo(url, directory, size, limit):
-            (directory / "photo.jpg").write_bytes(b"photo")
-            return {"files": [directory / "photo.jpg"], "text": "",
-                    "music_seen": False}
-        gallery.side_effect = returned_photo
-        report = json.loads(transfer.download_share(
-            "https://www.instagram.com/p/DbB2nNjkkGb/", str(self.root)
-        ))
-        self.assertIs(report["music_omitted"], False)
 
-    @patch.object(transfer, "_gallery_download")
-    def test_instagram_does_not_label_video_as_omitted_music(self, gallery):
-        def returned_video(url, directory, size, limit):
-            (directory / "video.mp4").write_bytes(b"video")
-            return {"files": [directory / "video.mp4"], "text": "",
-                    "music_seen": True}
-        gallery.side_effect = returned_video
-        report = json.loads(transfer.download_share(
-            "https://www.instagram.com/p/DbB2nNjkkGb/", str(self.root)
-        ))
-        self.assertIs(report["music_omitted"], False)
 
-    @patch.object(transfer, "_gallery_download")
-    def test_x_text_only_post_returns_full_text_without_cache_files(self, gallery):
-        original = "Пример длинного поста. " * 220
-        gallery.return_value = {"files": [], "text": original}
-        report = json.loads(transfer.download_share(X_URL, str(self.root)))
-        self.assertEqual(report, {
-            "status": "text_ready",
-            "source": "https://x.com/i/status/604341487988576256",
-            "text": original,
-        })
-        self.assertEqual(list(self.root.iterdir()), [])
 
-    @patch.object(transfer, "_gallery_download")
-    def test_x_media_post_retains_text_and_file_order(self, gallery):
-        def fake_gallery(url, directory, size, limit):
-            for name in ("1.jpg", "2.jpg"):
-                (directory / name).write_bytes(b"media")
-            return {"files": [directory / "2.jpg", directory / "1.jpg"],
-                    "text": "Full original content"}
-        gallery.side_effect = fake_gallery
-        report = json.loads(transfer.download_share(X_URL, str(self.root)))
-        self.assertEqual(report["status"], "ready")
-        self.assertEqual(report["text"], "Full original content")
-        self.assertEqual([Path(f).name for f in report["files"]], ["2.jpg", "1.jpg"])
 
-    @patch.object(transfer, "_video_download", side_effect=RuntimeError("no fallback"))
-    @patch.object(transfer, "_gallery_download")
-    def test_oversize_x_text_is_rejected_without_truncation(self, gallery, video):
-        gallery.return_value = {"files": [], "text": "x" * 20001}
-        result = json.loads(transfer.download_share(X_URL, str(self.root)))
-        self.assertEqual(result, {"status": "text_limit", "platform": "x"})
-        self.assertEqual(list(self.root.iterdir()), [])
 
     @patch.object(transfer, "_video_download")
     def test_youtube_chooses_video_engine(self, video):
@@ -374,28 +117,7 @@ class DownloadContracts(unittest.TestCase):
         self.assertEqual(report["engine"], "yt-dlp")
         self.assertEqual(report["total_bytes"], 5)
 
-    @patch.object(transfer, "_video_download")
-    @patch.object(transfer, "_gallery_download")
-    def test_video_fallback_removes_partial_file(self, gallery, video):
-        def fail_after_partial(url, directory, cap, count):
-            (directory / "broken.part").write_bytes(b"partial")
-            raise RuntimeError("fail https://host?token=SECRET")
-        def successful_fallback(url, directory):
-            self.assertEqual(list(directory.iterdir()), [])
-            (directory / "clip.mp4").write_bytes(b"complete")
-        gallery.side_effect = fail_after_partial
-        video.side_effect = successful_fallback
-        report = json.loads(transfer.download_share(X_URL, str(self.root)))
-        self.assertEqual(report["status"], "ready")
-        self.assertEqual(report["engine"], "yt-dlp")
-        self.assertNotIn("SECRET", json.dumps(report))
 
-    @patch.object(transfer, "_video_download", side_effect=RuntimeError("login token=SECRET"))
-    @patch.object(transfer, "_gallery_download", side_effect=RuntimeError("login token=SECRET"))
-    def test_failed_extraction_is_redacted_and_clean(self, gallery, video):
-        result = json.loads(transfer.download_share(X_URL, str(self.root)))
-        self.assertEqual(result, {"status": "unavailable", "platform": "x"})
-        self.assertEqual(list(self.root.iterdir()), [])
 
     @patch.object(transfer, "_video_download")
     def test_oversized_media_is_rejected_and_deleted(self, video):
@@ -701,14 +423,6 @@ class DownloadContracts(unittest.TestCase):
             transfer._video_download(YT_URL, self.root)
             self.assertEqual(mock.call_args.args[0]["js_runtimes"], {})
 
-    def test_gallery_restricts_output_and_count(self):
-        from gallery_dl import config, job
-        with patch.object(job, "DownloadJob") as engine:
-            engine.return_value.run.return_value = 0
-            transfer._gallery_download(X_URL, self.root, 5 * 1024 * 1024, 4)
-            self.assertEqual(engine.call_args.args, (X_URL,))
-            self.assertIsNone(config.get(("extractor",), "base-directory"))
-            self.assertIsNone(config.get(("extractor",), "file-range"))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,171 @@
+"""Offline tests for the standalone public X embed extractor."""
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "app" / "src" / "main" / "python"))
+import mediarelay_x_syndication as x
+
+ID = "604341487988576256"
+POST = f"https://x.com/i/status/{ID}"
+PHOTO = "https://pbs.twimg.com/media/Example_photo.jpg"
+VIDEO = "https://video.twimg.com/ext_tw_video/123/pu/vid/640x360/file.mp4"
+JPEG = b"\xff\xd8PUBLIC_TEST_IMAGE"
+MP4 = b"\x00\x00\x00\x18ftypisomVIDEO"
+
+
+class Response:
+    def __init__(self, body, code=200, size=None):
+        self.body = body
+        self.status_code = code
+        self.headers = {"Content-Length": str(len(body) if size is None else size)}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def iter_content(self, chunk_size=8192):
+        for start in range(0, len(self.body), chunk_size):
+            yield self.body[start:start + chunk_size]
+
+
+def post(details, text="Original post text", identity=ID):
+    return json.dumps({
+        "__typename": "Tweet", "id_str": identity, "text": text,
+        "mediaDetails": details,
+    }).encode()
+
+
+class XEmbedTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def test_album_and_animation_follow_metadata_order(self):
+        details = [
+            {"type": "photo", "media_url_https": PHOTO},
+            {"type": "animated_gif", "video_info": {
+                "variants": [{"content_type": "application/x-mpegURL",
+                              "url": "https://video.twimg.com/playlist.m3u8"},
+                             {"content_type": "video/mp4", "url": VIDEO}]}},
+            {"type": "photo",
+             "media_url_https": "https://pbs.twimg.com/media/second.png"},
+        ]
+        calls = []
+
+        def get(url, **kwargs):
+            calls.append((url, kwargs))
+            if "tweet-result" in url:
+                return Response(post(details))
+            self.assertNotIn("Cookie", kwargs["headers"])
+            self.assertFalse(kwargs["allow_redirects"])
+            if "file.mp4" in url:
+                return Response(MP4)
+            return Response(JPEG)
+
+        with patch.object(x.requests, "get", side_effect=get):
+            result = x.download_x_post(POST, self.root)
+        self.assertEqual(result["text"], "Original post text")
+        self.assertEqual([Path(p).name for p in result["files"]],
+                         ["1.jpg", "2.mp4", "3.jpg"])
+        self.assertEqual(result["animations"], [result["files"][1]])
+        self.assertEqual([Path(p).read_bytes() for p in result["files"]],
+                         [JPEG, MP4, JPEG])
+        self.assertEqual(calls[0][1]["params"]["token"], "0")
+        self.assertEqual(calls[0][1]["params"]["id"], ID)
+        self.assertTrue(calls[1][0].endswith("?name=orig"))
+        self.assertTrue(calls[3][0].endswith("?name=orig"))
+
+    def test_high_bitrate_oversize_falls_back_to_smaller_mp4(self):
+        small = "https://video.twimg.com/ext_tw_video/123/pu/vid/320x180/small.mp4"
+        details = [{"type": "video", "video_info": {"variants": [
+            {"content_type": "video/mp4", "bitrate": 350000, "url": small},
+            {"content_type": "video/mp4", "bitrate": 900000, "url": VIDEO},
+        ]}}]
+        observed = []
+
+        def get(url, **kwargs):
+            observed.append(url)
+            if "tweet-result" in url:
+                return Response(post(details))
+            if url == VIDEO:
+                return Response(b"", size=x.MAX_BYTES + 1)
+            self.assertEqual(url, small)
+            return Response(MP4)
+
+        with patch.object(x.requests, "get", side_effect=get):
+            result = x.download_x_post(POST, self.root)
+        self.assertEqual(len(result["files"]), 1)
+        self.assertEqual(Path(result["files"][0]).read_bytes(), MP4)
+        self.assertEqual(observed[-2:], [VIDEO, small])
+
+    def test_text_only_tweet_requires_no_media_requests(self):
+        with patch.object(x.requests, "get", return_value=Response(post([]))) as get:
+            result = x.download_x_post(POST, self.root)
+        self.assertEqual(result["files"], [])
+        self.assertEqual(result["text"], "Original post text")
+        self.assertEqual(get.call_count, 1)
+
+    def test_rejects_untrusted_media_hosts_before_request(self):
+        for url in (
+            "https://pbs.twimg.com.evil.test/media/photo.jpg",
+            "https://127.0.0.1/media/photo.jpg",
+            "http://pbs.twimg.com/media/photo.jpg",
+            "https://user:pw@pbs.twimg.com/media/photo.jpg",
+            "https://pbs.twimg.com:8443/media/photo.jpg",
+            "https://pbs.twimg.com/avatars/photo.jpg",
+        ):
+            with self.subTest(url=url):
+                self.assertIsNone(x._verified_url(url, "image"))
+        self.assertIsNone(x._verified_url(
+            "https://video.twimg.com/ext_tw_video/a/../secret.mp4", "video"))
+        self.assertIsNone(x._verified_url(
+            "https://evil.test/movie.mp4", "video"))
+
+    def test_unexpected_redirect_never_followed(self):
+        with patch.object(x.requests, "get",
+                          return_value=Response(post([]), code=302)) as get:
+            with self.assertRaisesRegex(x.XFetchFailure, "unavailable"):
+                x.download_x_post(POST, self.root)
+        self.assertFalse(get.call_args.kwargs["allow_redirects"])
+
+    def test_wrong_post_identity_is_rejected(self):
+        with patch.object(x.requests, "get",
+                          return_value=Response(post([], identity="123456789"))):
+            with self.assertRaisesRegex(x.XFetchFailure, "unavailable"):
+                x.download_x_post(POST, self.root)
+
+    def test_too_many_items_rejected_before_download(self):
+        details = [{"type": "photo", "media_url_https": PHOTO}] * (x.MAX_ITEMS + 1)
+        with patch.object(x.requests, "get",
+                          return_value=Response(post(details))) as get:
+            with self.assertRaisesRegex(x.XFetchFailure, "unavailable"):
+                x.download_x_post(POST, self.root)
+        self.assertEqual(get.call_count, 1)
+
+    def test_media_signature_rejected_and_temp_file_removed(self):
+        with patch.object(x.requests, "get", side_effect=[
+            Response(post([{"type": "photo", "media_url_https": PHOTO}])),
+            Response(b"not-an-image"),
+        ]):
+            with self.assertRaisesRegex(x.XFetchFailure, "unavailable"):
+                x.download_x_post(POST, self.root)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_max_metadata_size_checked_before_json_decode(self):
+        with patch.object(x.requests, "get",
+                          return_value=Response(b"{}", size=x.MAX_METADATA + 1)):
+            with self.assertRaisesRegex(x.XFetchFailure, "unavailable"):
+                x.download_x_post(POST, self.root)
+
+
+if __name__ == "__main__":
+    unittest.main()

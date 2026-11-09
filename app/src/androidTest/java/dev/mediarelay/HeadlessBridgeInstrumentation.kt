@@ -880,7 +880,8 @@ class HeadlessBridgeInstrumentation : Instrumentation() {
             result.putString("headless_bridge", "PASS")
             result.putString("python", imports.getString("python_version"))
             result.putString("yt_dlp", imports.getString("yt_dlp_version"))
-            result.putString("gallery_dl", imports.getString("gallery_dl_version"))
+            result.putString("x_extractor",
+                imports.getJSONObject("extractor_backends").getString("x"))
             finish(Activity.RESULT_OK, result)
         } catch (failure: Throwable) {
             result.putString("headless_bridge", "FAIL")
