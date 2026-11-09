@@ -27,6 +27,16 @@ No GPL-2.0-only code was copied into the replacements. Public X embed
 endpoints are undocumented and can stop working, so real-device validation
 must be repeated before each release.
 
+## FxTwitter public metadata service
+
+On failure of X's first-party syndication metadata, MediaRelay can query
+[FxTwitter](https://github.com/FxEmbed/FxEmbed/wiki/Status-Fetch-API) for a
+**public post ID only**. FxTwitter is an external service, not bundled code
+or a server run by MediaRelay. Images and videos still download from
+validated `pbs.twimg.com` and `video.twimg.com` hosts. Its uptime,
+rate limits and privacy practices are controlled by its operator; this
+fallback may cease working. See [Privacy](PRIVACY.md).
+
 ## Binary distribution requirements
 
 Choosing MIT for original source does not change third-party licenses.

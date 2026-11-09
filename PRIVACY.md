@@ -1,7 +1,7 @@
 # Privacy and data flow
 
 MediaRelay runs on your Android device. There is no MediaRelay account,
-analytics SDK, hosted API, ad network or central relay server.
+analytics SDK, MediaRelay-operated server, ad network or central relay.
 
 ## What stays on the phone
 
@@ -21,6 +21,13 @@ analytics SDK, hosted API, ad network or central relay server.
 
 - Media is obtained from Instagram, X or YouTube and their supported media
   hosts. Third-party extractors may make related network requests.
+- For public X posts, MediaRelay first requests metadata from X's syndication
+  service. If that fails, it sends **only the public post ID** to the
+  independent FxTwitter metadata service (`api.fxtwitter.com`). FxTwitter can
+  therefore see which public post is requested and the requester's IP address.
+  No Telegram token, Instagram session cookie or message content is sent
+  there. Media files are still fetched directly from validated X CDN hosts.
+  This external fallback has its own availability and privacy policies.
 - Files and post text are transmitted to **your own paired Telegram bot chat**.
   Telegram stores those messages in its cloud, not in an end-to-end encrypted
   Secret Chat. See https://telegram.org/privacy .

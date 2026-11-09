@@ -3,7 +3,8 @@
 MediaRelay is an experimental, **local-first Android Share-to-Telegram app**.
 From Instagram, X or YouTube/Shorts, choose **Share → MediaRelay** to download
 available media and forward it to a private Telegram conversation with
-**your own Telegram bot**. It needs no hosted backend or paid API key.
+**your own Telegram bot**. It needs no backend operated by MediaRelay or
+paid API key; the fallback for public X metadata uses an external service.
 
 **Release status:** source preview / personal-use beta. It has been exercised
 on one Android phone, but not validated across devices or all post types.
@@ -15,6 +16,8 @@ licensing of the combined dependencies is still under review.
 
 - Media-only Telegram messages followed by separate, link-free post text.
 - X photos, videos, albums and source-marked GIF animations.
+- Resilient public X metadata lookup: X syndication first, FxTwitter fallback
+  if X does not provide a usable response (public post IDs only).
 - Instagram posts/Reels through an optional first-party in-app WebView login.
 - YouTube videos and Shorts with an embedded ARM64 QuickJS runtime.
 - Pairing to your bot using a one-time code in a private Telegram chat.
@@ -81,6 +84,9 @@ The bundled native QuickJS binary is reproducible using
 
 - Site behavior, authorization, regional restrictions and download formats
   change. Not every private/expired/DRM-protected post can be downloaded.
+- The FxTwitter fallback is a third-party metadata service: it receives a
+  public X post ID and can see the requester's IP. No login cookies or bot
+  credentials are shared with it. See [Privacy](PRIVACY.md).
 - Telegram Bot API file limits still apply; large video may require manual
   Android sharing rather than an automatic bot upload.
 - Instagram photo posts with music do not guarantee the original audio.
