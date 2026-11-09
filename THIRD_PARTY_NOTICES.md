@@ -1,35 +1,44 @@
-# Third-party components and distribution review
+# Third-party licenses and distribution
 
-MediaRelay's original source is licensed under GPL-2.0-only. This is **not**
-a claim that all bundled libraries use that license. The following components
-keep their upstream copyright notices and license terms:
+Original MediaRelay source is licensed under [MIT](LICENSE).
+Third-party code and services retain their own terms.
 
-| Component | Role | Upstream license / terms |
+| Component | Use | Upstream license / terms |
 | --- | --- | --- |
-| [gallery-dl](https://github.com/mikf/gallery-dl) | Media extraction | GPL-2.0-only |
-| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Video extraction | Unlicense |
-| [yt-dlp-ejs](https://github.com/yt-dlp/ejs) | YouTube JS helpers | Unlicense |
-| [QuickJS](https://bellard.org/quickjs/) | Embedded ARM64 JS runtime | MIT (copy in `third_party/licenses/QuickJS-LICENSE.txt`) |
-| [Chaquopy](https://github.com/chaquo/chaquopy) | Python on Android | MIT |
-| [AndroidX Core](https://developer.android.com/jetpack/androidx) | FileProvider | Apache-2.0 |
-| [Kotlin](https://github.com/JetBrains/kotlin) | Android app source/runtime | Apache-2.0 |
-| [Google ML Kit Translate](https://developers.google.com/ml-kit/language/translation) | On-device translation and models | Google API / ML Kit terms; attribution required |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | YouTube and supported video fallback | Unlicense |
+| [yt-dlp-ejs](https://github.com/yt-dlp/ejs) | YouTube JavaScript helpers | Unlicense |
+| [Requests](https://github.com/psf/requests) | Media and metadata HTTPS requests | Apache-2.0 |
+| [Chaquopy](https://github.com/chaquo/chaquopy) | Android Python runtime | MIT |
+| [CPython](https://docs.python.org/3/license.html) | Embedded Python interpreter | Python Software Foundation License |
+| [QuickJS](https://bellard.org/quickjs/) | Bundled ARM64 JavaScript runtime | MIT; see `third_party/licenses/QuickJS-LICENSE.txt` |
+| [AndroidX Core](https://developer.android.com/jetpack/androidx) | FileProvider and Android support | Apache-2.0 |
+| [Kotlin](https://github.com/JetBrains/kotlin) | Application/runtime | Apache-2.0 |
+| [Google ML Kit Translate](https://developers.google.com/ml-kit/language/translation) | On-device language detection and translation | Google's SDK and API terms; attribution retained |
 
-**Distribution blocker:** gallery-dl is GPL-2.0-only, while AndroidX and
-some Android dependencies use Apache-2.0. The Apache Software Foundation and
-GNU project state that Apache-2.0 is **not compatible with GPL version 2**
-for a combined derivative work. Whether this particular integration creates
-such a combined work and how ML Kit's terms apply to distribution must be
-resolved before publishing a redistributed APK. Merely copying the GPL text
-into this project does not remove the conflict.
+## Previous GPL dependency
+
+Earlier private builds used `gallery-dl`, licensed GPL-2.0-only.
+The current Android build **does not package it**. X public post media is
+downloaded through a narrowly scoped public embed extractor; authenticated
+Instagram posts use the app's own REST downloader. Both have bounded file
+sizes, validated media hosts and offline tests.
+
+No GPL-2.0-only code was copied into the replacements. Public X embed
+endpoints are undocumented and can stop working, so real-device validation
+must be repeated before each release.
+
+## Binary distribution requirements
+
+Choosing MIT for original source does not change third-party licenses.
+Before a public binary release, verify dependency licenses and notices in
+the **final signed APK**, Google ML Kit usage and attribution terms,
+Android device coverage, and distribution rights for downloaded content.
 
 Sources:
-- https://github.com/mikf/gallery-dl/blob/master/LICENSE
 - https://www.apache.org/foundation/license-faq.html
 - https://www.gnu.org/licenses/license-compatibility.html
+- https://chaquo.com/chaquopy/chaquopy-is-now-open-source/
 - https://developers.google.com/ml-kit/language/translation/translation-terms
-- https://chaquo.com/chaquopy/license/
 
-No public signed APK should be distributed until rights and notices are
-reviewed. A source-only repository can remain available for inspection,
-personal builds and contributions under its own terms.
+This is a dependency inventory, not a legal opinion about every distribution
+scenario. No publicly signed APK is currently released.

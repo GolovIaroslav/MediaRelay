@@ -6,6 +6,9 @@
 - Android app-private downloads and delivery to a paired Telegram bot.
 - Encrypted Android Keystore storage for bot credentials.
 - Authenticated Instagram WebView and bounded media extraction fallback.
+- Replaced bundled gallery-dl with a bounded public X syndication extractor
+  and authenticated Instagram REST downloads; the Android APK no longer
+  contains that GPL-2.0-only library.
 - Separate media and link-free post text, ordered albums and animated X GIF
   mapping to Telegram animations.
 - Optional on-device Russian translation of the last saved post via Google

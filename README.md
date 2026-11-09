@@ -91,12 +91,12 @@ The bundled native QuickJS binary is reproducible using
 
 ## Licensing and publication
 
-The original source is published under
-[GPL-2.0-only](LICENSE); bundled dependencies retain separate terms.
-**Do not publish a combined release APK yet** until the documented
-GPL-2.0 / Apache-2.0 / ML Kit compatibility concerns are resolved.
-See [Third-party notices](THIRD_PARTY_NOTICES.md) and
-[Release readiness](docs/RELEASE_READINESS.md).
+Original MediaRelay source is licensed under [MIT](LICENSE).
+The current APK does not bundle the GPL-2.0-only gallery-dl package.
+Bundled components retain their own licenses, and the Google ML Kit SDK
+has separate service and distribution terms. No publicly signed release
+APK is offered yet. See [Third-party notices](THIRD_PARTY_NOTICES.md)
+and [Release readiness](docs/RELEASE_READINESS.md).
 
 No personal bot account, Telegram credentials or Instagram session is part of
 this repository. Every installation must be configured by its own user.

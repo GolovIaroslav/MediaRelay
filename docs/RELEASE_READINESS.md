@@ -1,55 +1,47 @@
-# MediaRelay: release readiness
+# Release readiness
 
-Date: 2026-11-09. This checklist applies to preparing a first clean public
-source repository, **not** to an actual GitHub publication.
+Updated 2026-11-09. MediaRelay is currently in a private GitHub repository.
+Source readiness and public binary readiness are separate decisions.
 
-## Verified so far
+## Completed and verified
 
-- [x] Source and Git history were scanned for common Telegram tokens,
-  Instagram session cookies, API keys and private keys without printing
-  secret contents. No live credentials were detected in the scanned objects.
-- [x] A representative debug APK was scanned; no credential patterns or
-  private application storage files were found.
-- [x] Bot tokens and original post text are encrypted in app-private data.
-  Instagram cookies remain in app-private WebView storage.
-- [x] Critical source APIs have deterministic host tests, and isolated
-  Android tests have been run on one ARM64 phone.
-- [x] /t and /translate are treated identically by the same private-chat
-  authorization check. Menu registration uses Telegram set/get API calls.
-- [x] Portable Gradle build entry point is available (`./build.sh`).
-- [x] Repository source is explicitly licensed, and dependencies are listed.
-- [x] A source-export procedure can omit local Git history and private notes.
+- [x] Private GitHub repository with history-free initial source snapshot.
+- [x] Current source is licensed under MIT.
+- [x] APK build no longer installs the GPL-2.0-only gallery-dl dependency.
+- [x] Built Android APK's Chaquopy Python archives were inspected:
+  no gallery-dl package, and Requests/yt-dlp/ejs were present.
+- [x] New X public embed extractor passed local mocked security tests and
+  live public photo/video downloads on the development Linux host.
+- [x] On-device X download, app-private credential storage and Python import
+  tests passed after the no-gallery Android APK was installed.
+- [x] The Telegram bot commands /t and /translate were verified with
+  Telegram Bot API readback; paired bot state was preserved across upgrades.
+- [x] README, security and privacy documents and independent build entrypoint.
+- [x] Automated source checks and Android build in GitHub Actions.
 
-## Before publishing a SOURCE repository
+## Before public source access
 
-- [ ] Re-run the secret scanner on the **final exported snapshot**, not
-  only on the private development tree.
-- [ ] Ensure the public export has no private author email in Git metadata.
-- [ ] Validate the public export independently builds/tests on a clean
-  Linux environment, not merely with personal ReaderAI caches.
-- [ ] Check whether social test URLs and personal device details are removed.
-- [ ] Configure GitHub issues/security advisories and the public project
-  description if a GitHub repository is created.
-- [ ] Decide whether the source license is acceptable for intended users.
+- [ ] Run a final credential/history review after all code changes.
+- [ ] Audit MIT and third-party notices and ensure no private test URLs leak.
+- [ ] Confirm the latest GitHub Actions commit has passing checks.
+- [ ] Decide repository visibility and public issue/contact policy.
 
-## Before distributing a BINARY APK (BLOCKERS)
+## Before public APK release
 
-- [ ] Resolve potential GPL-2.0-only / Apache-2.0 integration incompatibility
-  and verify Google ML Kit and other license obligations (see notices).
-- [ ] Use a release signing key created by the maintainer and stored outside
-  Git. Never commit passwords or the keystore.
-- [ ] Run independent build, install, upgrade, error-path tests across real
-  devices and Android versions, including large media, bad credentials and
-  no connectivity. One Android phone is not a release matrix.
-- [ ] Publish a supported-device list (currently ARM64 only).
-- [ ] Validate trademark, copyright and acceptable-use notices.
-- [ ] Verify the final signed APK is clean of developer paths and credentials.
+- [ ] Review the final APK license/notice inventory and Google ML Kit SDK
+  redistribution and attribution obligations.
+- [ ] Independently verify authorized Instagram Reels, photo posts, mixed
+  carousels and X GIF behavior on real devices with the new extractors.
+- [ ] Validate upgrade, offline, network failure and storage edge cases on
+  more than one Android device. Currently ARM64 only.
+- [ ] Create a secure release signing key outside Git and verify the signed
+  final artifact; debug-signed APKs are not public releases.
+- [ ] Publish a privacy policy, limitations, supported devices, changelog
+  and dependency source/notice information with the release.
+- [ ] Check platform terms and the copyright status of redistributed media.
 
-## What is deliberately NOT being done
+The former GPL-2.0/Apache-2.0 combined-work conflict was addressed by
+removing the GPL runtime dependency, not by relabeling it. This does not
+constitute a legal guarantee about every third-party component.
 
-No GitHub repository is created or made public by the exporter. No bot
-tokens, Instagram sessions, user messages, personal device data or signing
-keys are exported. No automated tests send messages to a real Telegram bot.
-
-**Current decision:** source preparation is possible; a combined public
-release APK is **blocked pending third-party license compatibility review**.
+No public GitHub visibility change or binary release is performed by this file.

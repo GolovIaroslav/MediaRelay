@@ -25,7 +25,7 @@ a small set of platforms.
 
 ## Licensing
 
-Original MediaRelay source is offered under `GPL-2.0-only` (see `LICENSE`).
+Original MediaRelay source is offered under `MIT` (see `LICENSE`).
 Third-party components retain their own licenses. Review
 `THIRD_PARTY_NOTICES.md` and `docs/RELEASE_READINESS.md` before distributing
 a combined APK; there are unresolved licensing questions.
