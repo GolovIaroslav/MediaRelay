@@ -12,9 +12,12 @@ import com.chaquo.python.android.AndroidPlatform
 import org.json.JSONArray
 import org.json.JSONObject
 
-// Headless Android instrumentation: no Activity launch, screen interactions, or network.
+// Headless instrumentation. Only explicit probe cases make network requests;
+// none send media to the Telegram bot.
 class HeadlessBridgeInstrumentation : Instrumentation() {
     private var downloadX = false
+    private var probeFxTwitter = false
+    private var probeXUrl: String? = null
     private var probePublicInstagram = false
     private var probeUserLinks = false
     private var probeInstagramSession = false
@@ -35,7 +38,11 @@ class HeadlessBridgeInstrumentation : Instrumentation() {
     private var manualShareTest = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
-        downloadX = arguments?.getString("case") == "download_x"
+        downloadX = arguments?.getString("case") in setOf("download_x", "probe_x")
+        probeFxTwitter = arguments?.getString("case") == "probe_x_fxtwitter"
+        if (arguments?.getString("case") in setOf("probe_x", "probe_x_fxtwitter")) {
+            probeXUrl = arguments?.getString("x_url")
+        }
         probePublicInstagram = arguments?.getString("case") == "probe_instagram_public"
         probeUserLinks = arguments?.getString("case") == "probe_user_links"
         probeInstagramSession = arguments?.getString("case") == "probe_instagram_session"
@@ -848,32 +855,88 @@ class HeadlessBridgeInstrumentation : Instrumentation() {
             }
 
             if (downloadX) {
+                val source = probeXUrl
+                    ?: "https://x.com/i/status/604341487988576256"
+                val checked = JSONObject(
+                    bridge.callAttr("classify_share", source).toString()
+                )
+                check(checked.optString("platform") == "x" &&
+                    checked.optBoolean("supported")) { "Invalid X sample" }
                 val cache = File(targetContext.cacheDir, "headless-x-${System.nanoTime()}")
                 check(cache.mkdir()) { "Could not create private test cache" }
                 try {
                     val report = JSONObject(
                         Python.getInstance().getModule("mediarelay_download").callAttr(
                             "download_share",
-                            "https://x.com/i/status/604341487988576256",
+                            source,
                             cache.absolutePath
                         ).toString()
                     )
                     val state = report.getString("status")
                     result.putString("x_status", state)
-                    check(state == "ready") { "X extractor status: $state" }
-                    val bytes = report.getLong("total_bytes")
-                    check(bytes in 1..(4L * 1024L * 1024L)) { "Unexpected download size" }
-                    check(report.getJSONArray("files").length() > 0)
-                    val scope = TransferService.scopedCacheDirectory(
-                        cache, report.getString("cache_dir")
-                    ) ?: error("X download cache path is outside the test scope")
-                    check(TransferService.validatedMediaFiles(
-                        scope, report.getJSONArray("files")
-                    )?.isNotEmpty() == true) { "X files failed Android transfer validation" }
-                    result.putString("x_scoped_cache", "PASS")
-                    result.putString("x_bytes", bytes.toString())
+                    if (probeXUrl != null && state != "ready") {
+                        // Diagnostic mode intentionally does not contact Telegram.
+                        result.putString("x_scoped_cache", "UNAVAILABLE")
+                    } else {
+                        check(state == "ready") { "X extractor status: $state" }
+                        val bytes = report.getLong("total_bytes")
+                        check(bytes in 1..(48L * 1024L * 1024L)) {
+                            "Unexpected download size"
+                        }
+                        check(report.getJSONArray("files").length() > 0)
+                        val scope = TransferService.scopedCacheDirectory(
+                            cache, report.getString("cache_dir")
+                        ) ?: error("X download cache path is outside the test scope")
+                        check(TransferService.validatedMediaFiles(
+                            scope, report.getJSONArray("files")
+                        )?.isNotEmpty() == true) {
+                            "X files failed Android transfer validation"
+                        }
+                        result.putString("x_scoped_cache", "PASS")
+                        result.putString("x_bytes", bytes.toString())
+                    }
                 } finally {
                     cache.deleteRecursively()
+                }
+            }
+
+            if (probeFxTwitter) {
+                val source = probeXUrl ?: error("Missing public X test URL")
+                val parsed = JSONObject(
+                    bridge.callAttr("classify_share", source).toString()
+                )
+                check(parsed.optBoolean("supported") &&
+                    parsed.optString("platform") == "x") { "Invalid X test URL" }
+                val cache = File(targetContext.cacheDir,
+                    "headless-fxtwitter-${System.nanoTime()}")
+                check(cache.mkdir()) { "Cannot create isolated test cache" }
+                try {
+                    val py = Python.getInstance()
+                    val payload = py.getModule("mediarelay_x_fxtwitter")
+                        .callAttr("download_x_post", parsed.getString("url"),
+                            cache.canonicalPath)
+                    val data = JSONObject(
+                        py.getModule("json").callAttr("dumps", payload).toString()
+                    )
+                    val media = data.getJSONArray("files")
+                    check(media.length() in 1..10)
+                    var bytes = 0L
+                    for (index in 0 until media.length()) {
+                        val file = File(media.getString(index)).canonicalFile
+                        check(file.parentFile == cache.canonicalFile &&
+                            file.isFile && file.length() > 0) {
+                            "FxTwitter file outside isolated test scope"
+                        }
+                        bytes += file.length()
+                    }
+                    check(bytes in 1..(48L * 1024L * 1024L))
+                    result.putString("fxtwitter_status", "PASS")
+                    result.putString("fxtwitter_file_count", media.length().toString())
+                    result.putString("fxtwitter_bytes", bytes.toString())
+                } finally {
+                    check(cache.deleteRecursively()) {
+                        "FxTwitter probe cache cleanup failed"
+                    }
                 }
             }
 

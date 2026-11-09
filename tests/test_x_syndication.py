@@ -114,6 +114,19 @@ class XEmbedTests(unittest.TestCase):
         self.assertEqual(result["text"], "Original post text")
         self.assertEqual(get.call_count, 1)
 
+    def test_missing_media_details_with_video_metadata_requires_fallback(self):
+        # X sometimes omits mediaDetails while still flagging a video. A
+        # text-only result would silently discard the actual attached media.
+        body = json.dumps({
+            "__typename": "Tweet", "id_str": ID,
+            "text": "Post with video", "video": {"variants": [
+                {"contentType": "video/mp4", "url": VIDEO},
+            ]},
+        }).encode()
+        with patch.object(x.requests, "get", return_value=Response(body)):
+            with self.assertRaisesRegex(x.XFetchFailure, "unavailable"):
+                x.download_x_post(POST, self.root)
+
     def test_rejects_untrusted_media_hosts_before_request(self):
         for url in (
             "https://pbs.twimg.com.evil.test/media/photo.jpg",

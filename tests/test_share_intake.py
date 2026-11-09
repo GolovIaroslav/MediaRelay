@@ -92,7 +92,7 @@ class ShareIntakeTests(unittest.TestCase):
         self.assertEqual(preferred_engines(parse_share_text("https://www.youtube.com/shorts/jNQXAC9IVRw")), ("yt-dlp",))
         self.assertEqual(preferred_engines(parse_share_text("https://www.instagram.com/p/DbB2nNjkkGb/")), ("yt-dlp",))
         self.assertEqual(preferred_engines(parse_share_text("https://www.instagram.com/reel/DbB2nNjkkGb/")), ("yt-dlp",))
-        self.assertEqual(preferred_engines(parse_share_text("https://x.com/u/status/604341487988576256")), ("x-syndication", "yt-dlp"))
+        self.assertEqual(preferred_engines(parse_share_text("https://x.com/u/status/604341487988576256")), ("x-syndication", "x-fxtwitter", "yt-dlp"))
 
 
 if __name__ == "__main__":

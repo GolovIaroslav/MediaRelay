@@ -24,6 +24,55 @@ class DownloadDispatchTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        # Existing tests never contact the fallback API unexpectedly.
+        fallback = patch.object(transfer, "download_x_fxtwitter",
+                                side_effect=RuntimeError("unavailable"))
+        fallback.start()
+        self.addCleanup(fallback.stop)
+
+    def test_x_first_party_unavailable_uses_fxtwitter_before_ytdlp(self):
+        def failed_first(url, directory):
+            (directory / "incomplete.part").write_bytes(b"incomplete")
+            raise RuntimeError("private error with token=NEVER_LOG")
+
+        def fallback_success(url, directory):
+            self.assertEqual(list(directory.iterdir()), [])
+            self.assertEqual(url, "https://x.com/i/status/604341487988576256")
+            clip = directory / "1.mp4"
+            clip.write_bytes(b"video")
+            return {"files": [str(clip)], "text": "Original X text",
+                    "animations": [], "music_seen": False}
+
+        with patch.object(transfer, "download_x_post",
+                          side_effect=failed_first), \
+                patch.object(transfer, "download_x_fxtwitter",
+                             side_effect=fallback_success), \
+                patch.object(transfer, "_video_download") as ytdlp:
+            result = json.loads(transfer.download_share(
+                X + "?s=20", str(self.root), "",
+                "sessionid=IG_TEST_MARKER"))
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(result["engine"], "x-fxtwitter")
+        self.assertEqual(result["text"], "Original X text")
+        self.assertEqual(len(result["files"]), 1)
+        self.assertNotIn("NEVER_LOG", json.dumps(result))
+        self.assertNotIn("IG_TEST_MARKER", json.dumps(result))
+        ytdlp.assert_not_called()
+
+    def test_x_fxtwitter_failure_then_yt_dlp_fallback(self):
+        def video(url, directory):
+            self.assertEqual(list(directory.iterdir()), [])
+            (directory / "clip.mp4").write_bytes(b"video")
+            return "Public text"
+
+        with patch.object(transfer, "download_x_post",
+                          side_effect=RuntimeError("unavailable")), \
+                patch.object(transfer, "download_x_fxtwitter",
+                             side_effect=RuntimeError("unavailable")), \
+                patch.object(transfer, "_video_download", side_effect=video):
+            result = json.loads(transfer.download_share(X, str(self.root)))
+        self.assertEqual(result["engine"], "yt-dlp")
+        self.assertEqual(result["status"], "ready")
 
     def test_x_files_stay_in_private_cache_and_follow_media_order(self):
         def extracted(url, directory):

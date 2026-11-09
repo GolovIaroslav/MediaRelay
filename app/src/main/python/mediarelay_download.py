@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from share_intake import parse_share_text, preferred_engines
 from mediarelay_x_syndication import download_x_post
+from mediarelay_x_fxtwitter import download_x_post as download_x_fxtwitter
 
 MAX_TOTAL_BYTES = 48 * 1024 * 1024
 MANUAL_MAX_BYTES = 192 * 1024 * 1024
@@ -183,9 +184,11 @@ def download_share(shared_text, cache_root, native_quickjs="", instagram_cookie_
                 body = ""
                 music_seen = False
                 animations = []
-                if engine in {"instagram-rest", "x-syndication"}:
+                if engine in {"instagram-rest", "x-syndication", "x-fxtwitter"}:
                     if engine == "x-syndication":
                         media = download_x_post(link.url, directory)
+                    elif engine == "x-fxtwitter":
+                        media = download_x_fxtwitter(link.url, directory)
                     else:
                         from mediarelay_instagram import download_instagram_post
                         media = download_instagram_post(

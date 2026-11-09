@@ -82,7 +82,7 @@ def preferred_engines(link: ShareLink) -> tuple[str, ...]:
     if link.platform == "instagram" and link.kind == "reel":
         return ("yt-dlp",)
     if link.platform == "x":
-        return ("x-syndication", "yt-dlp")
+        return ("x-syndication", "x-fxtwitter", "yt-dlp")
     if link.platform == "instagram":
         return ("yt-dlp",)
     raise ValueError("Unsupported platform")

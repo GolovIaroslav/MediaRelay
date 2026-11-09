@@ -52,7 +52,12 @@ def _verified_url(value, kind):
             return None
         if not re.fullmatch(r"/[A-Za-z0-9_./-]+\.mp4", parts.path):
             return None
-        if ".." in parts.path or parts.query:
+        # The official X video CDN and public embed metadata may append a
+        # numeric transcoding tag. Reject arbitrary query strings and hosts.
+        query = parse_qsl(parts.query, keep_blank_values=True)
+        if (".." in parts.path or
+                (query and (len(query) != 1 or query[0][0] != "tag"
+                            or not re.fullmatch(r"[0-9]{1,3}", query[0][1])))):
             return None
         return value
     return None
@@ -90,6 +95,14 @@ def _metadata(tweet_id):
     details = post.get("mediaDetails") or []
     if not isinstance(details, list) or len(details) > MAX_ITEMS:
         raise XFetchFailure("unavailable")
+    if not details:
+        # Sometimes the embed flags attached media without giving its
+        # complete mediaDetails. Never mislabel such a post as text-only:
+        # allow the next extractor to recover the missing media.
+        entities = post.get("entities")
+        tagged = entities.get("media") if isinstance(entities, dict) else None
+        if post.get("video") or post.get("photos") or tagged:
+            raise XFetchFailure("unavailable")
     return text, details, post.get("video")
 
 
