@@ -114,6 +114,72 @@ class XEmbedTests(unittest.TestCase):
         self.assertEqual(result["text"], "Original post text")
         self.assertEqual(get.call_count, 1)
 
+    def test_unified_card_photo_is_media_not_text_only(self):
+        # A public X post can attach a photo to a unified_card rather than
+        # mediaDetails. Card media must be delivered as a separate file.
+        unified = {
+            "type": "image_website",
+            "components": ["media_1", "details_1"],
+            "component_objects": {
+                "media_1": {"type": "media", "data": {"id": "3_12345678"}},
+                "details_1": {"type": "details", "data": {}},
+            },
+            "media_entities": {
+                "3_12345678": {"type": "photo",
+                               "media_url_https": PHOTO},
+            },
+        }
+        body = json.dumps({
+            "__typename": "Tweet", "id_str": ID,
+            "text": "Card with original photo",
+            "card": {"name": "unified_card", "binding_values": {
+                "unified_card": {
+                    "type": "STRING",
+                    "string_value": json.dumps(unified),
+                },
+            }},
+        }).encode()
+        calls = []
+
+        def get(url, **kwargs):
+            calls.append(url)
+            if "tweet-result" in url:
+                return Response(body)
+            self.assertEqual(url, PHOTO + "?name=orig")
+            return Response(JPEG)
+
+        with patch.object(x.requests, "get", side_effect=get):
+            output = x.download_x_post(POST, self.root)
+        self.assertEqual(output["text"], "Card with original photo")
+        self.assertEqual([Path(path).name for path in output["files"]],
+                         ["1.jpg"])
+        self.assertEqual(Path(output["files"][0]).read_bytes(), JPEG)
+        self.assertEqual(len(calls), 2)
+
+    def test_invalid_unified_card_media_reference_forces_fallback(self):
+        malformed = {
+            "components": ["media_1"],
+            "component_objects": {
+                "media_1": {"type": "media", "data": {"id": "3_missing"}},
+            },
+            "media_entities": {
+                "3_real": {"type": "photo", "media_url_https": PHOTO},
+            },
+        }
+        body = json.dumps({
+            "__typename": "Tweet", "id_str": ID, "text": "Attached photo",
+            "card": {"name": "unified_card", "binding_values": {
+                "unified_card": {
+                    "type": "STRING", "string_value": json.dumps(malformed),
+                },
+            }},
+        }).encode()
+        with patch.object(x.requests, "get",
+                          return_value=Response(body)) as get:
+            with self.assertRaisesRegex(x.XFetchFailure, "unavailable"):
+                x.download_x_post(POST, self.root)
+        self.assertEqual(get.call_count, 1)
+
     def test_missing_media_details_with_video_metadata_requires_fallback(self):
         # X sometimes omits mediaDetails while still flagging a video. A
         # text-only result would silently discard the actual attached media.

@@ -24,6 +24,55 @@ class XFetchFailure(Exception):
     pass
 
 
+def _unified_card_media(card):
+    """Recover ordered media stored in X's unified_card instead of mediaDetails.
+
+    The card is already part of the same bounded first-party HTTPS response.
+    Resolve only explicitly referenced media; never guess album order.
+    """
+    if not isinstance(card, dict) or card.get("name") != "unified_card":
+        return []
+    values = card.get("binding_values")
+    binding = values.get("unified_card") if isinstance(values, dict) else None
+    raw = binding.get("string_value") if isinstance(binding, dict) else None
+    if not isinstance(raw, str) or len(raw) > MAX_METADATA:
+        raise XFetchFailure("unavailable")
+    try:
+        payload = json.loads(raw)
+    except (ValueError, TypeError):
+        raise XFetchFailure("unavailable") from None
+    if not isinstance(payload, dict):
+        raise XFetchFailure("unavailable")
+    entities = payload.get("media_entities")
+    if entities is None:
+        return []
+    if not isinstance(entities, dict) or len(entities) > MAX_ITEMS:
+        raise XFetchFailure("unavailable")
+    if not entities:
+        return []
+    components = payload.get("components")
+    objects = payload.get("component_objects")
+    if (not isinstance(components, list) or len(components) > 64
+            or not isinstance(objects, dict)):
+        raise XFetchFailure("unavailable")
+    ordered = []
+    for key in components:
+        item = objects.get(key) if isinstance(key, str) else None
+        if not isinstance(item, dict):
+            raise XFetchFailure("unavailable")
+        if item.get("type") != "media":
+            continue
+        data = item.get("data")
+        media_id = data.get("id") if isinstance(data, dict) else None
+        media = entities.get(media_id) if isinstance(media_id, str) else None
+        if not isinstance(media, dict):
+            raise XFetchFailure("unavailable")
+        ordered.append(media)
+    if len(ordered) != len(entities):
+        raise XFetchFailure("unavailable")
+    return ordered
+
+
 def _verified_url(value, kind):
     if not isinstance(value, str) or not 1 <= len(value) <= 4096:
         return None
@@ -95,6 +144,8 @@ def _metadata(tweet_id):
     details = post.get("mediaDetails") or []
     if not isinstance(details, list) or len(details) > MAX_ITEMS:
         raise XFetchFailure("unavailable")
+    if not details:
+        details = _unified_card_media(post.get("card"))
     if not details:
         # Sometimes the embed flags attached media without giving its
         # complete mediaDetails. Never mislabel such a post as text-only:
