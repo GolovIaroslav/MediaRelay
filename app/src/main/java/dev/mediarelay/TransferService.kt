@@ -6,6 +6,10 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
@@ -14,6 +18,7 @@ import com.chaquo.python.android.AndroidPlatform
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -29,6 +34,8 @@ class TransferService : Service() {
         private const val CHANNEL = "mediarelay_silent_transfers"
         private const val NOTIFICATION_ID = 1007
         private const val MAX_BYTES = 48L * 1024L * 1024L
+        private const val MAX_MEDIA_ITEMS = 20
+        private const val MAX_PHOTO_BYTES = 10L * 1024L * 1024L
         internal const val COMMAND_WINDOW_MS = 60_000L
         private const val MAX_PENDING_SHARES = 3
         private val RELAY_NAME = Regex("relay-[a-f0-9]{32}")
@@ -60,13 +67,102 @@ class TransferService : Service() {
         }
 
         internal fun isAlbumCandidate(files: List<File>): Boolean =
-            files.size in 2..10 && files.all {
+            files.size in 2..MAX_MEDIA_ITEMS && files.all {
                 it.extension.lowercase() in setOf("jpg", "jpeg", "png", "mp4")
             }
 
+        // Telegram permits 2-10 entries per album. A remainder of one must
+        // be avoided (11 items become 9+2, not 10+1).
+        internal fun albumGroups(files: List<File>): List<List<File>> {
+            if (!isAlbumCandidate(files)) return emptyList()
+            val groups = mutableListOf<List<File>>()
+            var index = 0
+            while (index < files.size) {
+                val remaining = files.size - index
+                val size = if (remaining == 11) 9 else minOf(10, remaining)
+                if (size !in 2..10) return emptyList()
+                groups.add(files.subList(index, index + size))
+                index += size
+            }
+            return groups
+        }
+
+        // Telegram photo albums do not accept WebP. Instagram often serves
+        // static photos as WebP, so decode them within app-private cache.
+        // BitmapFactory inSampleSize avoids full-resolution memory spikes.
+        // https://developer.android.com/reference/android/graphics/BitmapFactory.Options
+        internal fun prepareInstagramMedia(directory: File, files: List<File>): List<File>? {
+            if (files.size !in 1..MAX_MEDIA_ITEMS) return null
+            val parent = directory.canonicalFile
+            val prepared = mutableListOf<File>()
+            var total = 0L
+            for (source in files) {
+                val canonical = source.canonicalFile
+                if (canonical != source.absoluteFile || !canonical.isFile
+                    || !canonical.toPath().startsWith(parent.toPath())) return null
+                val photo = if (canonical.extension.lowercase() == "webp") {
+                    webpToJpeg(canonical, parent) ?: return null
+                } else canonical
+                val size = photo.length()
+                if (size <= 0L || size > MAX_BYTES - total) return null
+                total += size
+                prepared.add(photo)
+            }
+            return prepared
+        }
+
+        private fun webpToJpeg(source: File, directory: File): File? {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(source.absolutePath, bounds)
+            if (bounds.outWidth !in 1..30_000 || bounds.outHeight !in 1..30_000) {
+                return null
+            }
+            var sampleSize = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > 2560) {
+                sampleSize *= 2
+            }
+            var bitmap: Bitmap? = null
+            var opaque: Bitmap? = null
+            var output: File? = null
+            var success = false
+            try {
+                bitmap = BitmapFactory.decodeFile(source.absolutePath,
+                    BitmapFactory.Options().apply { inSampleSize = sampleSize })
+                    ?: return null
+                val image = if (bitmap.hasAlpha()) {
+                    opaque = Bitmap.createBitmap(bitmap.width, bitmap.height,
+                        Bitmap.Config.ARGB_8888)
+                    Canvas(opaque!!).apply {
+                        drawColor(Color.WHITE)
+                        drawBitmap(bitmap, 0f, 0f, null)
+                    }
+                    opaque!!
+                } else bitmap
+                output = File.createTempFile("mediarelay-photo-", ".jpg", directory)
+                for (quality in intArrayOf(90, 78, 65)) {
+                    val compressed = FileOutputStream(output).use {
+                        image.compress(Bitmap.CompressFormat.JPEG, quality, it)
+                    }
+                    if (!compressed) return null
+                    if (output.length() in 1..MAX_PHOTO_BYTES) {
+                        success = true
+                        return output
+                    }
+                }
+                return null
+            } catch (_: Exception) {
+                return null
+            } finally {
+                if (!success) output?.delete()
+                opaque?.recycle()
+                bitmap?.recycle()
+            }
+        }
+
         internal fun validatedMediaFiles(directory: File, files: JSONArray?): List<File>? {
-            if (files == null || files.length() !in 1..10) return null
+            if (files == null || files.length() !in 1..MAX_MEDIA_ITEMS) return null
             val validated = mutableListOf<File>()
+            val seen = mutableSetOf<File>()
             var total = 0L
             for (index in 0 until files.length()) {
                 val file = File(files.getString(index))
@@ -74,7 +170,8 @@ class TransferService : Service() {
                 val canonical = file.canonicalFile
                 if (file.absoluteFile != canonical
                     || canonical == directory
-                    || !canonical.toPath().startsWith(directory.toPath())) return null
+                    || !canonical.toPath().startsWith(directory.toPath())
+                    || !seen.add(canonical)) return null
                 val bytes = file.length()
                 if (bytes <= 0 || bytes > MAX_BYTES - total) return null
                 total += bytes
@@ -282,30 +379,36 @@ class TransferService : Service() {
                 else -> validatedAnimations(validated, result.optJSONArray("animations"))
                     ?: return "invalid_download"
             }
+            val prepared = if (result.optString("platform") == "instagram") {
+                prepareInstagramMedia(directory, validated) ?: return "invalid_download"
+            } else validated
             val postText = postText(result.optString("text"))
-            if (isAlbumCandidate(validated) && animations.isEmpty()) {
-                // A Telegram album is one upload; revalidate recipient immediately beforehand.
-                val current = store.load() ?: return "blocked"
-                if (current != pinnedRecipient || !store.isAutoSendEnabled() || expired) {
-                    return "blocked"
-                }
-                val paths = JSONArray(validated.map { it.canonicalPath }).toString()
-                val reply = JSONObject(
-                    sender.callAttr(
-                        "send_verified_album", current.token, current.chatId,
-                        paths, ""
-                    ).toString()
-                )
-                when (reply.optString("status")) {
-                    "sent" -> sent = validated.size
-                    "delivery_uncertain" -> {
-                        preserveCache = true
-                        return "delivery_uncertain"
+            if (isAlbumCandidate(prepared) && animations.isEmpty()) {
+                for (group in albumGroups(prepared)) {
+                    // Check consent and the pinned chat before every album.
+                    val current = store.load() ?: return if (sent > 0) "partial_send" else "blocked"
+                    if (current != pinnedRecipient || !store.isAutoSendEnabled() || expired) {
+                        return if (sent > 0) "partial_send" else "blocked"
                     }
-                    "size_limit" -> return "send_size_limit"
-                    else -> return "send_rejected"
+                    val paths = JSONArray(group.map { it.canonicalPath }).toString()
+                    val reply = JSONObject(
+                        sender.callAttr(
+                            "send_verified_album", current.token, current.chatId,
+                            paths, ""
+                        ).toString()
+                    )
+                    when (reply.optString("status")) {
+                        "sent" -> sent += group.size
+                        "delivery_uncertain" -> {
+                            preserveCache = true
+                            return "delivery_uncertain"
+                        }
+                        "size_limit" ->
+                            return if (sent > 0) "partial_send" else "send_size_limit"
+                        else -> return if (sent > 0) "partial_send" else "send_rejected"
+                    }
                 }
-            } else for (file in validated) {
+            } else for (file in prepared) {
                 // Recheck consent and recipient immediately before every network upload.
                 val current = store.load() ?: return "blocked"
                 if (current != pinnedRecipient || !store.isAutoSendEnabled() || expired) {

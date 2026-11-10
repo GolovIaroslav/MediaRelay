@@ -6,6 +6,8 @@
 - Android app-private downloads and delivery to a paired Telegram bot.
 - Encrypted Android Keystore storage for bot credentials.
 - Authenticated Instagram WebView and bounded media extraction fallback.
+- Instagram carousels of 11–20 items are split into Telegram albums, and
+  static Instagram WebP images are converted to JPEG before photo upload.
 - Replaced bundled gallery-dl with a bounded public X syndication extractor
   and authenticated Instagram REST downloads; the Android APK no longer
   contains that GPL-2.0-only library.

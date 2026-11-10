@@ -21,6 +21,7 @@ class HeadlessBridgeInstrumentation : Instrumentation() {
     private var probePublicInstagram = false
     private var probeUserLinks = false
     private var probeInstagramSession = false
+    private var inspectInstagramPost: String? = null
     private var secureStoreTest = false
     private var blockedServiceTest = false
     private var downloadYouTube = false
@@ -46,6 +47,9 @@ class HeadlessBridgeInstrumentation : Instrumentation() {
         probePublicInstagram = arguments?.getString("case") == "probe_instagram_public"
         probeUserLinks = arguments?.getString("case") == "probe_user_links"
         probeInstagramSession = arguments?.getString("case") == "probe_instagram_session"
+        if (arguments?.getString("case") == "inspect_instagram_post") {
+            inspectInstagramPost = arguments.getString("ig_url")
+        }
         secureStoreTest = arguments?.getString("case") == "secure_store"
         blockedServiceTest = arguments?.getString("case") == "service_blocked"
         downloadYouTube = arguments?.getString("case") == "download_youtube"
@@ -340,13 +344,56 @@ class HeadlessBridgeInstrumentation : Instrumentation() {
                     check(!TransferService.isAlbumCandidate(listOf(media)))
                     check(!TransferService.isAlbumCandidate(listOf(media, File(dir, "clip.gif"))))
                     result.putString("album_selection", "PASS")
+                    val carousel = (1..20).map { index ->
+                        File(dir, "slide_${index}.jpg").apply { writeBytes(byteArrayOf(1)) }
+                    }
+                    val fullManifest = JSONArray(carousel.map { it.canonicalPath })
+                    check(TransferService.validatedMediaFiles(dir, fullManifest) == carousel)
+                    for ((n, sizes) in mapOf(
+                        2 to listOf(2), 7 to listOf(7), 10 to listOf(10),
+                        11 to listOf(9, 2), 12 to listOf(10, 2),
+                        20 to listOf(10, 10)
+                    )) {
+                        val groups = TransferService.albumGroups(carousel.take(n))
+                        check(groups.map { it.size } == sizes)
+                        check(groups.flatten() == carousel.take(n))
+                    }
+                    result.putString("album_partition_20", "PASS")
                     check(TransferService.validatedMediaFiles(dir, null) == null)
                     check(TransferService.validatedMediaFiles(
                         dir, JSONArray().put(File(dir, "nested/../nested/test.jpg").absolutePath)
                     ) == null)
                     val tooMany = JSONArray()
-                    repeat(11) { tooMany.put(media.absolutePath) }
+                    repeat(21) { tooMany.put(media.absolutePath) }
                     check(TransferService.validatedMediaFiles(dir, tooMany) == null)
+                    check(TransferService.validatedMediaFiles(dir,
+                        JSONArray().put(media.absolutePath).put(media.absolutePath)) == null)
+                    val webp = File(dir, "photo.webp")
+                    val syntheticImage = android.graphics.Bitmap.createBitmap(
+                        64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+                    try {
+                        syntheticImage.eraseColor(android.graphics.Color.WHITE)
+                        webp.outputStream().use { stream ->
+                            check(syntheticImage.compress(
+                                android.graphics.Bitmap.CompressFormat.WEBP, 90, stream))
+                        }
+                    } finally {
+                        syntheticImage.recycle()
+                    }
+                    val prepared = TransferService.prepareInstagramMedia(
+                        dir, listOf(webp, media))
+                    check(prepared?.size == 2)
+                    check(prepared[0].extension == "jpg"
+                        && prepared[0].canonicalFile.parentFile == dir)
+                    check(prepared[0].inputStream().use { stream ->
+                        stream.read() == 0xff && stream.read() == 0xd8
+                    })
+                    check(TransferService.albumGroups(prepared).map { it.size } == listOf(2))
+                    val corruptWebp = File(dir, "invalid.webp")
+                    corruptWebp.writeText("not a valid image")
+                    check(TransferService.prepareInstagramMedia(
+                        dir, listOf(corruptWebp)) == null)
+                    result.putString("instagram_webp_photo_album", "PASS")
                     result.putString("cache_validation", "PASS")
                 } finally {
                     check(dir.deleteRecursively()) { "Private test cache was not removed" }
@@ -811,6 +858,100 @@ class HeadlessBridgeInstrumentation : Instrumentation() {
                             "Instagram probe private cache cleanup failed"
                         }
                     }
+                    }
+                }
+            }
+
+            if (inspectInstagramPost != null) {
+                // Read only the structure of a user-provided post with the
+                // existing WebView session. No media upload and no secrets,
+                // captions, private URLs or post/account IDs in results.
+                val shared = inspectInstagramPost!!
+                val classified = JSONObject(bridge.callAttr(
+                    "classify_share", shared).toString())
+                check(classified.optBoolean("supported")
+                    && classified.optString("platform") == "instagram")
+                val header = InstagramSession.cookieHeader()
+                result.putString("ig_session", if (header.isEmpty()) "MISSING" else "PRESENT")
+                if (header.isNotEmpty()) {
+                    try {
+                        val py = Python.getInstance()
+                        val cookies = py.getModule("mediarelay_download")
+                            .callAttr("_instagram_cookies", header)
+                        val info = py.getModule("mediarelay_instagram")
+                            .callAttr("_api_json", classified.getString("url"), cookies)
+                        val payload = JSONObject(py.getModule("json")
+                            .callAttr("dumps", info).toString())
+                        val carousel = payload.optJSONArray("carousel_media")
+                        val total = carousel?.length() ?: 1
+                        var videos = 0
+                        var images = 0
+                        var hasBoth = 0
+                        var ownVideo = 0
+                        for (i in 0 until total) {
+                            val entry = carousel?.optJSONObject(i) ?: payload
+                            val v = (entry.optJSONArray("video_versions")?.length() ?: 0) > 0
+                            val p = (entry.optJSONObject("image_versions2")
+                                ?.optJSONArray("candidates")?.length() ?: 0) > 0
+                            if (v) videos++
+                            if (p) images++
+                            if (v && p) hasBoth++
+                            if (entry.optInt("media_type", 0) == 2) ownVideo++
+                        }
+                        result.putString("ig_meta_status", "PARSED")
+                        result.putString("ig_items", total.toString())
+                        result.putString("ig_has_video_versions", videos.toString())
+                        result.putString("ig_has_image_versions", images.toString())
+                        result.putString("ig_has_both_variants", hasBoth.toString())
+                        result.putString("ig_video_media_type", ownVideo.toString())
+                        result.putString("ig_root_music", (payload.has("music_metadata")
+                            || payload.has("music_info")).toString())
+                        result.putString("ig_root_media_type",
+                            payload.optInt("media_type", 0).toString())
+                        val cache = File(targetContext.cacheDir,
+                            "headless-ig-carousel-${System.nanoTime()}")
+                        check(cache.mkdir())
+                        try {
+                            val download = JSONObject(py.getModule("mediarelay_download")
+                                .callAttr("download_share", classified.getString("url"),
+                                    cache.canonicalPath, "", header).toString())
+                            result.putString("ig_download_status",
+                                download.optString("status"))
+                            result.putString("ig_music_omitted",
+                                download.optBoolean("music_omitted").toString())
+                            if (download.optString("status") == "ready") {
+                                val mediaDir = TransferService.scopedCacheDirectory(
+                                    cache, download.getString("cache_dir"))
+                                    ?: error("Invalid Instagram cache directory")
+                                val files = TransferService.validatedMediaFiles(
+                                    mediaDir, download.getJSONArray("files"))
+                                    ?: error("Invalid Instagram media manifest")
+                                result.putString("ig_download_count", files.size.toString())
+                                result.putString("ig_download_extensions",
+                                    files.map { it.extension.lowercase() }
+                                        .groupingBy { it }.eachCount().toString())
+                                result.putString("ig_album_candidate",
+                                    TransferService.isAlbumCandidate(files).toString())
+                                result.putString("ig_download_bytes",
+                                    files.sumOf { it.length() }.toString())
+                                val prepared = TransferService.prepareInstagramMedia(
+                                    mediaDir, files)
+                                result.putString("ig_prepared_count",
+                                    (prepared?.size ?: 0).toString())
+                                if (prepared != null) {
+                                    result.putString("ig_prepared_extensions",
+                                        prepared.map { it.extension.lowercase() }
+                                            .groupingBy { it }.eachCount().toString())
+                                    result.putString("ig_prepared_album_sizes",
+                                        TransferService.albumGroups(prepared)
+                                            .map { it.size }.toString())
+                                }
+                            }
+                        } finally {
+                            check(cache.deleteRecursively())
+                        }
+                    } catch (_: Exception) {
+                        result.putString("ig_meta_status", "UNAVAILABLE")
                     }
                 }
             }

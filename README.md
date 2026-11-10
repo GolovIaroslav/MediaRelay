@@ -19,6 +19,9 @@ licensing of the combined dependencies is still under review.
 - Resilient public X metadata lookup: X syndication first, FxTwitter fallback
   if X does not provide a usable response (public post IDs only).
 - Instagram posts/Reels through an optional first-party in-app WebView login.
+- Instagram carousels with up to 20 media items. WebP photos are converted to
+  JPEG inside the app's private cache and albums larger than 10 are sent in
+  ordered Telegram groups of 2–10 items.
 - YouTube videos and Shorts with an embedded ARM64 QuickJS runtime.
 - Pairing to your bot using a one-time code in a private Telegram chat.
 - Optional **/t** or **/translate** to translate the last fully delivered
@@ -89,7 +92,9 @@ The bundled native QuickJS binary is reproducible using
   credentials are shared with it. See [Privacy](PRIVACY.md).
 - Telegram Bot API file limits still apply; large video may require manual
   Android sharing rather than an automatic bot upload.
-- Instagram photo posts with music do not guarantee the original audio.
+- Music attached to Instagram photo carousels is not added to Telegram albums.
+  An original video variant, when available, is sent as video; synthesizing a
+  video from a static photo and a separate licensed music track is unsupported.
 - On-device translation is machine-generated and may be imperfect. Initial
   models may require a Wi-Fi download. Google attribution is retained.
 - Only one paired Telegram private chat is supported per installation.
