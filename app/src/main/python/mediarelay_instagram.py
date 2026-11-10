@@ -15,7 +15,7 @@ import requests
 
 MAX_BYTES = 48 * 1024 * 1024
 MAX_METADATA = 512 * 1024
-MAX_ITEMS = 10
+MAX_ITEMS = 20
 MAX_DURATION = 90
 TIMEOUT = (8, 18)
 _SHORTCODE = re.compile(r"[A-Za-z0-9_-]{5,40}\Z")

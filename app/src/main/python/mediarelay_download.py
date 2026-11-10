@@ -18,6 +18,7 @@ from mediarelay_x_fxtwitter import download_x_post as download_x_fxtwitter
 MAX_TOTAL_BYTES = 48 * 1024 * 1024
 MANUAL_MAX_BYTES = 192 * 1024 * 1024
 MAX_ITEMS = 10
+INSTAGRAM_MAX_ITEMS = 20
 
 
 def _instagram_cookies(header):
@@ -54,11 +55,12 @@ class _QuietLogger:
         pass
 
 
-def _validated_files(directory, download_order=None, max_bytes=MAX_TOTAL_BYTES):
+def _validated_files(directory, download_order=None, max_bytes=MAX_TOTAL_BYTES,
+                     max_items=MAX_ITEMS):
     files = sorted(p for p in directory.rglob("*") if p.is_file())
     if not files:
         raise TransferFailure("no_media")
-    if len(files) > MAX_ITEMS:
+    if len(files) > max_items:
         raise TransferFailure("too_many_files")
     total = 0
     for item in files:
@@ -210,7 +212,10 @@ def download_share(shared_text, cache_root, native_quickjs="", instagram_cookie_
                     if len(body) > 20000:
                         raise TransferFailure("text_too_long")
                 try:
-                    files = _validated_files(directory, download_order)
+                    files = _validated_files(
+                        directory, download_order,
+                        max_items=(INSTAGRAM_MAX_ITEMS
+                                   if link.platform == "instagram" else MAX_ITEMS))
                     # The metadata may label only actual verified MP4 files from
                     # the same download. Reject foreign/duplicate paths.
                     if (not isinstance(animations, list)

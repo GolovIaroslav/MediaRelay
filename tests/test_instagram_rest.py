@@ -154,6 +154,31 @@ class InstagramRestTests(unittest.TestCase):
                         import shutil
                         shutil.rmtree(item)
 
+    def test_single_post_with_native_video_variant_keeps_video(self):
+        page = "https://www.instagram.com/p/AABBBCCDD/"
+        photo_url = "https://scontent.cdninstagram.com/photo.jpg"
+        metadata = json.dumps({"status": "ok", "items": [{
+            "media_type": 2,
+            "music_metadata": {"music_info": {"title": "Licensed audio"}},
+            "video_versions": [{"url": CDN, "width": 1080, "height": 1080}],
+            "image_versions2": {"candidates": [{"url": photo_url}]},
+            "caption": {"text": "Post with native video"},
+        }]}).encode()
+
+        def get(url, **kwargs):
+            if url == API:
+                return FakeResponse(metadata)
+            self.assertEqual(url, CDN)
+            return FakeResponse(MP4)
+
+        with patch.object(instagram.requests, "get", side_effect=get) as requests:
+            result = json.loads(downloader.download_share(
+                page, str(self.root), "", "sessionid=EXAMPLE_TEST_VALUE"))
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual([Path(path).suffix for path in result["files"]], [".mp4"])
+        self.assertFalse(result["music_omitted"])
+        self.assertEqual(requests.call_count, 2)
+
     def test_video_url_validation_is_strict(self):
         self.assertTrue(instagram._media_url(CDN))
         for url in ("http://scontent.cdninstagram.com/a.mp4",
@@ -190,6 +215,64 @@ class InstagramRestTests(unittest.TestCase):
         self.assertEqual(result["text"], "Japanese original post text")
         self.assertEqual([Path(p).read_bytes() for p in result["files"]],
                          [downloads[first], downloads[second]])
+
+    def test_large_carousels_download_all_items_in_original_order(self):
+        page = "https://www.instagram.com/p/AABBBCCDD/"
+        for count in (12, 20):
+            with self.subTest(count=count):
+                photos = [
+                    f"https://scontent.cdninstagram.com/photo_{n}.jpg"
+                    for n in range(1, count + 1)
+                ]
+                metadata = json.dumps({"status": "ok", "items": [{
+                    "caption": {"text": "Album caption"},
+                    "carousel_media": [
+                        {"image_versions2": {"candidates": [{"url": photo}]}}
+                        for photo in photos
+                    ],
+                }]}).encode()
+
+                def get(url, **kwargs):
+                    if url == API:
+                        return FakeResponse(metadata)
+                    self.assertNotIn("Cookie", kwargs["headers"])
+                    number = photos.index(url) + 1
+                    return FakeResponse(b"\xff\xd8" + bytes([number]))
+
+                with patch.object(instagram.requests, "get", side_effect=get):
+                    result = json.loads(downloader.download_share(
+                        page, str(self.root), "",
+                        "sessionid=EXAMPLE_TEST_VALUE"))
+                self.assertEqual(result["status"], "ready")
+                self.assertEqual(result["text"], "Album caption")
+                self.assertEqual(len(result["files"]), count)
+                self.assertEqual(
+                    [Path(f).read_bytes() for f in result["files"]],
+                    [b"\xff\xd8" + bytes([n]) for n in range(1, count + 1)],
+                )
+                for path in self.root.iterdir():
+                    if path.is_dir():
+                        import shutil
+                        shutil.rmtree(path)
+
+    def test_carousel_over_twenty_items_is_rejected_without_network_media(self):
+        children = [
+            {"image_versions2": {"candidates": [{
+                "url": "https://scontent.cdninstagram.com/photo.jpg"
+            }]}}
+        ] * 21
+        metadata = json.dumps({"status": "ok", "items": [{
+            "carousel_media": children,
+        }]}).encode()
+        with patch.object(instagram.requests, "get",
+                          return_value=FakeResponse(metadata)) as getter, \
+                patch.object(downloader, "_video_download",
+                             side_effect=RuntimeError("no video")):
+            data = json.loads(downloader.download_share(
+                "https://www.instagram.com/p/AABBBCCDD/",
+                str(self.root), "", "sessionid=EXAMPLE_TEST_VALUE"))
+        self.assertEqual(data["status"], "unavailable")
+        self.assertEqual(getter.call_count, 1)
 
 
 if __name__ == "__main__":
