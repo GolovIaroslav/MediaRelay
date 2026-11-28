@@ -149,6 +149,20 @@ class DownloadDispatchTests(unittest.TestCase):
         self.assertEqual(result["text"], text)
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_x_note_teaser_uses_fallback_full_text(self):
+        full = "Long-form complete body with paragraphs.\n" * 35
+        with patch.object(transfer, "download_x_post",
+                          side_effect=RuntimeError("unavailable")), \
+                patch.object(transfer, "download_x_fxtwitter", return_value={
+                    "files": [], "animations": [], "text": full,
+                    "music_seen": False,
+                }) as backup:
+            result = json.loads(transfer.download_share(X, str(self.root)))
+        self.assertEqual(result["status"], "text_ready")
+        self.assertEqual(result["text"], full)
+        backup.assert_called_once()
+        self.assertEqual(list(self.root.iterdir()), [])
+
     def test_x_oversized_text_is_rejected_without_truncation(self):
         with patch.object(transfer, "download_x_post", return_value={
             "files": [], "text": "X" * 20001,
@@ -229,6 +243,45 @@ class DownloadDispatchTests(unittest.TestCase):
         self.assertEqual(result["status"], "ready")
         self.assertEqual(result["engine"], "yt-dlp")
         self.assertEqual(result["text"], "Published caption")
+
+    def test_authenticated_reel_prefers_original_video_over_rest_thumbnail(self):
+        # The authenticated REST response can expose only a still image for
+        # a Reel with music. Try the playable original video first.
+        def native_reel(url, directory):
+            self.assertEqual(url, REEL)
+            (directory / "original.mp4").write_bytes(b"video with original audio")
+            return "Reel original caption"
+
+        with patch.object(transfer, "_video_download", side_effect=native_reel) as video, \
+                patch.object(instagram, "download_instagram_post") as rest:
+            result = json.loads(transfer.download_share(
+                REEL, str(self.root), "", "sessionid=TEST_SESSION"))
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(result["engine"], "yt-dlp")
+        self.assertEqual([Path(p).suffix for p in result["files"]], [".mp4"])
+        video.assert_called_once()
+        rest.assert_not_called()
+
+    def test_authenticated_reel_uses_rest_fallback_when_video_unavailable(self):
+        def static_fallback(url, directory, cookies):
+            self.assertEqual(url, REEL)
+            self.assertEqual(cookies["sessionid"], "TEST_SESSION")
+            photo = directory / "still.jpg"
+            photo.write_bytes(b"jpeg fallback")
+            return {"files": [str(photo)], "text": "Original caption",
+                    "animations": [], "music_seen": True}
+
+        with patch.object(transfer, "_video_download",
+                          side_effect=RuntimeError("video unavailable")) as video, \
+                patch.object(instagram, "download_instagram_post",
+                             side_effect=static_fallback) as rest:
+            result = json.loads(transfer.download_share(
+                REEL, str(self.root), "", "sessionid=TEST_SESSION"))
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(result["engine"], "instagram-rest")
+        self.assertTrue(result["music_omitted"])
+        video.assert_called_once()
+        rest.assert_called_once()
 
 
 if __name__ == "__main__":

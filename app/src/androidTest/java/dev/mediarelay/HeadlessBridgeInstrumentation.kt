@@ -29,10 +29,12 @@ class HeadlessBridgeInstrumentation : Instrumentation() {
     private var probeYtDlpQuickJs = false
     private var probeEjsScripts = false
     private var validateCache = false
+    private var photoMusicTest = false
     private var mockTelegram = false
     private var shareIntakeTest = false
     private var sharesheetResolverTest = false
     private var translateOfflineTest = false
+    private var autoTranslationTest = false
     private var translateWindowTest = false
     private var translateModelSmokeTest = false
     private var configureOwnerBotMenu = false
@@ -57,10 +59,12 @@ class HeadlessBridgeInstrumentation : Instrumentation() {
         probeYtDlpQuickJs = arguments?.getString("case") == "quickjs_ytdlp"
         probeEjsScripts = arguments?.getString("case") == "quickjs_ejs"
         validateCache = arguments?.getString("case") == "cache_validation"
+        photoMusicTest = arguments?.getString("case") == "photo_music_encode"
         mockTelegram = arguments?.getString("case") == "mock_telegram"
         shareIntakeTest = arguments?.getString("case") == "share_intake"
         sharesheetResolverTest = arguments?.getString("case") == "sharesheet_resolver"
         translateOfflineTest = arguments?.getString("case") == "translate_offline"
+        autoTranslationTest = arguments?.getString("case") == "auto_translation"
         translateWindowTest = arguments?.getString("case") == "translate_window"
         translateModelSmokeTest = arguments?.getString("case") == "translate_model_smoke"
         // This is never part of a regression suite. Only an explicit owner
@@ -205,6 +209,8 @@ class HeadlessBridgeInstrumentation : Instrumentation() {
                     }
                 ) == null) { "Wrong-typed share must not be accepted" }
                 check(MainActivity.extractSharedText(null) == null)
+                check(MainActivity.transferStatusMessage(
+                    "sent_1_music_unavailable").contains("музыку"))
                 check(TransferService.postText("Оригинальный текст") == "Оригинальный текст")
                 check(TransferService.postText("  ") == null)
                 check(TransferService.postText("https://x.com/i/status/123") == null)
@@ -308,6 +314,59 @@ class HeadlessBridgeInstrumentation : Instrumentation() {
                 result.putString("mock_no_caption", "PASS")
                 result.putString("mock_text_after_media", "PASS")
                 result.putString("mock_gif_animation", "PASS")
+            }
+
+            if (photoMusicTest) {
+                // A synthetic AAC tone and a synthetic bitmap: no Instagram,
+                // user credentials or Telegram requests are accessed.
+                // Production uses a canonical private cache path. Android may
+                // expose /data/data as a symlink to /data/user/0 in test contexts.
+                val dir = File(targetContext.cacheDir,
+                    "relay-music-test-" + System.nanoTime().toString()).canonicalFile
+                check(dir.mkdir()) { "photo_music_create_dir" }
+                try {
+                    val photo = File(dir, "one.jpg")
+                    val image = android.graphics.Bitmap.createBitmap(256, 256,
+                        android.graphics.Bitmap.Config.ARGB_8888)
+                    try {
+                        image.eraseColor(android.graphics.Color.GREEN)
+                        photo.outputStream().use { out ->
+                            check(image.compress(android.graphics.Bitmap.CompressFormat.JPEG,
+                                85, out)) { "photo_music_write_jpeg" }
+                        }
+                    } finally { image.recycle() }
+                    val audio = File(dir, "audio.mp4")
+                    context.assets.open("music-tone.mp4").use { input ->
+                        audio.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    result.putString("photo_music_audio_guard", listOf(
+                        "dir_canonical=${dir == dir.canonicalFile}",
+                        "audio_canonical=${audio.absoluteFile == audio.canonicalFile}",
+                        "parent_match=${audio.canonicalFile.parentFile == dir}",
+                        "size_ok=${audio.length() in 1..(16L * 1024L * 1024L)}"
+                    ).joinToString(","))
+                    check(TransferService.validatedMusicFile(
+                        dir, audio.absolutePath, listOf(photo)) == audio) { "photo_music_validate_audio" }
+                    check(TransferService.validatedMusicFile(
+                        dir, photo.absolutePath, listOf(photo)) == null) { "photo_music_reject_image_as_audio" }
+                    val output = PhotoMusicVideo.compose(photo, audio, dir, 0, 3000)
+                        ?: error("native_photo_music_composition_unavailable")
+                    val reader = android.media.MediaExtractor()
+                    try {
+                        reader.setDataSource(output.absolutePath)
+                        val codecs = (0 until reader.trackCount).map {
+                            reader.getTrackFormat(it).getString(
+                                android.media.MediaFormat.KEY_MIME)
+                        }
+                        check("video/avc" in codecs && "audio/mp4a-latm" in codecs) {
+                            "photo_music_output_codecs:$codecs"
+                        }
+                    } finally { reader.release() }
+                    result.putString("photo_music_mp4", "PASS")
+                    result.putString("photo_music_bytes", output.length().toString())
+                } finally {
+                    check(dir.deleteRecursively()) { "photo_music_cleanup" }
+                }
             }
 
             if (validateCache) {
@@ -523,6 +582,8 @@ class HeadlessBridgeInstrumentation : Instrumentation() {
                 check(OfflineRussianTranslator.guessScript("Русский текст") == "ru")
                 check(OfflineRussianTranslator.guessScript("안녕하세요") == "ko")
                 check(OfflineRussianTranslator.guessScript("Привіт, як справи?") == "uk")
+                check(OfflineRussianTranslator.identify(
+                    targetContext.applicationContext, "Привіт, як справи?") == "uk")
                 check(OfflineRussianTranslator.guessScript("你好世界") == "zh")
                 check(OfflineRussianTranslator.identify(
                     targetContext.applicationContext, "日本語の文章です") == "ja")
@@ -560,6 +621,28 @@ class HeadlessBridgeInstrumentation : Instrumentation() {
                 result.putString("translate_language_scripts", "PASS")
                 result.putString("translate_command_filter", "PASS")
                 result.putString("translate_offline", "PASS")
+            }
+
+            if (autoTranslationTest) {
+                val english = "The movie is coming tomorrow."
+                val russian = "Фильм выходит завтра."
+                val translated = AutoRussianDelivery.format(
+                    english, OfflineRussianTranslator.Result("translated", russian))
+                check(translated == "$russian\n\n· Google Translate")
+                check(!translated.contains(english))
+                check(AutoRussianDelivery.format(
+                    russian, OfflineRussianTranslator.Result("already_russian")) == russian)
+                val failed = AutoRussianDelivery.format(
+                    english, OfflineRussianTranslator.Result("model_unavailable"))
+                check(failed.startsWith(english))
+                check(failed.contains("Автоперевод недоступен"))
+                check(AutoRussianDelivery.format(
+                    "a".repeat(20480),
+                    OfflineRussianTranslator.Result("language_unknown")).length == 20480)
+                val disabled = AutoRussianDelivery.prepare(
+                    targetContext.applicationContext, english, false)
+                check(disabled.text == english && disabled.status == "disabled")
+                result.putString("auto_translation", "PASS")
             }
 
             if (translateModelSmokeTest) {
@@ -938,6 +1021,23 @@ class HeadlessBridgeInstrumentation : Instrumentation() {
                                     mediaDir, files)
                                 result.putString("ig_prepared_count",
                                     (prepared?.size ?: 0).toString())
+                                result.putString("ig_original_audio_available",
+                                    download.has("music_file").toString())
+                                if (prepared != null && prepared.size == 1
+                                    && download.has("music_file")) {
+                                    val music = TransferService.validatedMusicFile(
+                                        mediaDir, download.optString("music_file"), prepared)
+                                    val output = if (music != null) {
+                                        PhotoMusicVideo.compose(prepared[0], music,
+                                            mediaDir, download.optInt("music_start_ms", -1),
+                                            download.optInt("music_duration_ms", -1))
+                                    } else null
+                                    result.putString("ig_photo_music_video",
+                                        if (output?.isFile == true) "PASS"
+                                        else "UNAVAILABLE")
+                                    result.putString("ig_photo_music_bytes",
+                                        (output?.length() ?: 0).toString())
+                                }
                                 if (prepared != null) {
                                     result.putString("ig_prepared_extensions",
                                         prepared.map { it.extension.lowercase() }
@@ -1015,6 +1115,8 @@ class HeadlessBridgeInstrumentation : Instrumentation() {
                     )
                     val state = report.getString("status")
                     result.putString("x_status", state)
+                    // Expose only character count, never the post text or user data.
+                    result.putString("x_text_chars", report.optString("text").length.toString())
                     if (probeXUrl != null && state != "ready") {
                         // Diagnostic mode intentionally does not contact Telegram.
                         result.putString("x_scoped_cache", "UNAVAILABLE")

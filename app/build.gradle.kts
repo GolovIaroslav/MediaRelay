@@ -45,7 +45,7 @@ kotlin {
 dependencies {
     implementation("androidx.core:core:1.17.0")
     // Runs inference on-device; language models are downloaded on Wi-Fi only
-    // after the user explicitly enables and invokes /translate.
+    // after the user explicitly enables automatic translation.
     implementation("com.google.mlkit:translate:17.0.3")
 }
 

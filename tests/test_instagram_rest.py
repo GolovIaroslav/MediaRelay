@@ -179,6 +179,74 @@ class InstagramRestTests(unittest.TestCase):
         self.assertFalse(result["music_omitted"])
         self.assertEqual(requests.call_count, 2)
 
+    def test_photo_music_audio_is_downloaded_into_private_cache(self):
+        photo = "https://scontent.cdninstagram.com/photo.jpg"
+        audio = "https://scontent.xx.fbcdn.net/v/audio.mp4?token=test"
+        meta = json.dumps({"status": "ok", "items": [{
+            "image_versions2": {"candidates": [{"url": photo}]},
+            "music_metadata": {"music_info": {
+                "music_asset_info": {"progressive_download_url": audio},
+                "music_consumption_info": {
+                    "audio_asset_start_time_in_ms": 49090,
+                    "overlap_duration_in_ms": 15000,
+                    "should_mute_audio": False,
+                },
+            }},
+        }]}).encode()
+        observed = []
+
+        def get(url, **kwargs):
+            observed.append(url)
+            if url == API:
+                return FakeResponse(meta)
+            self.assertNotIn("Cookie", kwargs["headers"])
+            if url == photo:
+                return FakeResponse(b"\xff\xd8PHOTO")
+            self.assertEqual(url, audio)
+            return FakeResponse(MP4)
+
+        with patch.object(instagram.requests, "get", side_effect=get):
+            result = json.loads(downloader.download_share(
+                "https://www.instagram.com/p/AABBBCCDD/",
+                str(self.root), "", "sessionid=SECRET_SESSION"))
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(len(result["files"]), 1)
+        self.assertEqual(Path(result["music_file"]).read_bytes(), MP4)
+        self.assertEqual(result["music_start_ms"], 49090)
+        self.assertEqual(result["music_duration_ms"], 15000)
+        self.assertEqual(result["total_bytes"], len(MP4) + len(b"\xff\xd8PHOTO"))
+        self.assertNotIn("SECRET_SESSION", json.dumps(result))
+        self.assertEqual(observed, [API, photo, audio])
+
+    def test_invalid_music_asset_url_keeps_photo_and_skips_audio(self):
+        photo = "https://scontent.cdninstagram.com/photo.jpg"
+        meta = json.dumps({"status": "ok", "items": [{
+            "image_versions2": {"candidates": [{"url": photo}]},
+            "music_metadata": {"music_info": {
+                "music_asset_info": {"progressive_download_url":
+                    "https://evil.example/audio.mp4"},
+                "music_consumption_info": {"overlap_duration_in_ms": 15000},
+            }},
+        }]}).encode()
+        observed = []
+
+        def get(url, **kwargs):
+            observed.append(url)
+            if url == API:
+                return FakeResponse(meta)
+            self.assertNotIn("Cookie", kwargs["headers"])
+            self.assertEqual(url, photo)
+            return FakeResponse(b"\xff\xd8PHOTO")
+
+        with patch.object(instagram.requests, "get", side_effect=get):
+            result = json.loads(downloader.download_share(
+                "https://www.instagram.com/p/AABBBCCDD/",
+                str(self.root), "", "sessionid=SECRET_SESSION"))
+        self.assertEqual(result["status"], "ready")
+        self.assertTrue(result["music_omitted"])
+        self.assertNotIn("music_file", result)
+        self.assertEqual(observed, [API, photo])
+
     def test_video_url_validation_is_strict(self):
         self.assertTrue(instagram._media_url(CDN))
         for url in ("http://scontent.cdninstagram.com/a.mp4",

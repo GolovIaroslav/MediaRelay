@@ -2,6 +2,13 @@
 
 ## 0.1.0-dev (unreleased)
 
+- Single Instagram music photos may be combined with their verified
+  original audio excerpt using Android MediaCodec/MediaMuxer, without a server.
+  Unsupported/missing/muted audio degrades to a photo with an explicit status.
+- X long-form note tweets no longer stop at the first-party embed teaser:
+  the full public post text is recovered through the existing FxTwitter fallback.
+- Authenticated Instagram Reels try the original playable video with audio
+  before the REST image fallback; audio is not fabricated when unavailable.
 - Android Sharesheet intake for Instagram, X and YouTube/Shorts.
 - Android app-private downloads and delivery to a paired Telegram bot.
 - Encrypted Android Keystore storage for bot credentials.
@@ -16,7 +23,4 @@
 - Optional on-device Russian translation of the last saved post via Google
   ML Kit, with `/translate` and `/t` commands.
 - A one-minute post-Share command listening window; no periodic background jobs.
-- Owner-triggered command menu registration with Telegram Bot API read-back.
-
-No signed public release, Play Store listing or reproducible cross-device
-acceptance is claimed.
+- Command menu registration from the app with Telegram Bot API read-back.

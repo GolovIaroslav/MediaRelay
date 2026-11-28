@@ -32,6 +32,8 @@ class MainActivity : Activity() {
         internal const val MAX_SHARED_TEXT = 4096
 
         internal fun transferStatusMessage(status: String): String = when {
+            status.endsWith("_music_unavailable") && status.startsWith("sent_") ->
+                "Фото отправлено, но оригинальную музыку Instagram получить не удалось."
             status.startsWith("sent_") -> "Последняя передача подтверждена."
             status == "delivery_uncertain" ->
                 "Отправка не подтверждена. Проверь Telegram перед повтором."
@@ -238,13 +240,15 @@ class MainActivity : Activity() {
     }
 
     private fun renderTranslateControls() {
-        addText("Локальный машинный перевод с помощью Google Translate (ML Kit). " +
-            "Перевод может быть неточным; информация о сервисе: translate.google.com.")
+        addText("Автоматический перевод текста постов на русский с помощью Google Translate (ML Kit). " +
+            "Перевод выполняется на телефоне, без платного API, и может быть неточным.")
         addText(if (store.isTranslateEnabled()) {
-            "После отправки поста MediaRelay ждёт /translate до 60 секунд. " +
-                "Затем проверка прекращается. Периодической работы в фоне нет."
+            "Автоперевод включён: нерусский текст отправляется сразу переведённым. " +
+                "При ошибке отправляется оригинал с пометкой. " +
+                "Для первой загрузки языковой модели нужен Wi-Fi. " +
+                "Команда /translate остаётся доступной для повторной попытки в течение 60 секунд."
         } else {
-            "Команда /translate выключена. Бесплатный локальный перевод на русский без API-ключей."
+            "Автоперевод выключен: отправляется оригинальный текст."
         })
         if (store.isTranslateEnabled()) {
             if (store.loadLastPostText() == null) {
@@ -263,7 +267,7 @@ class MainActivity : Activity() {
                 "network_failure" -> "ошибка проверки Telegram."
                 else -> "ещё не проверялось."
             }
-            addText("Результат /translate: $explanation")
+            addText("Результат последнего перевода: $explanation")
             addButton("Проверить /translate сейчас") {
                 runNetwork("Проверка новых команд…") {
                     when (val status = TranslateCommandProcessor.poll(applicationContext)) {
@@ -298,27 +302,26 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            addButton("Выключить /translate") {
+            addButton("Выключить автоперевод") {
                 TranslateLegacyJobs.cancel(this)
                 store.setTranslateEnabled(false)
-                render("Команда /translate выключена.")
+                render("Автоперевод выключен.")
             }
         } else {
-            addButton("Включить /translate (бесплатно)") {
+            addButton("Включить автоперевод на русский") {
                 AlertDialog.Builder(this)
-                    .setTitle("Включить перевод на русский?")
+                    .setTitle("Включить автоматический перевод?")
                     .setMessage(
-                        "После отправки поста MediaRelay проверяет команды твоего бота лишь 60 секунд и останавливается. " +
-                        "Никаких периодических проверок раз в 15 минут. " +
-                        "После /translate бот ответит переводом последнего текста. " +
-                        "Языковые модели Google ML Kit впервые загружаются по Wi-Fi, " +
-                        "а сам перевод выполняется локально на телефоне."
+                        "При отправке поста MediaRelay сразу переведёт нерусский текст на русский " +
+                        "и отправит перевод вместо оригинала. При ошибке отправит исходный текст с пометкой. " +
+                        "Языковые модели Google ML Kit впервые загружаются по Wi-Fi. " +
+                        "Сам перевод выполняется локально на телефоне."
                     )
                     .setNegativeButton("Отмена", null)
                     .setPositiveButton("Включить") { _, _ ->
                         store.setTranslateEnabled(true)
                         TranslateLegacyJobs.cancel(this)
-                        render("Команда включена. Отправь новый пост с текстом и напиши /translate в течение минуты.")
+                        render("Автоперевод включён. Следующий пост с нерусским текстом будет переведён перед отправкой.")
                     }.show()
             }
         }

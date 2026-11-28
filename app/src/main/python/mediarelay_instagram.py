@@ -51,6 +51,41 @@ def _media_url(url):
                for base in ("cdninstagram.com", "fbcdn.net"))
 
 
+
+def _music_source(post):
+    """Select the original sound and excerpt exposed by this individual post."""
+    metadata = post.get("music_metadata")
+    options = [metadata.get("music_info")] if isinstance(metadata, dict) else []
+    options.append(post.get("music_info"))
+    clips = post.get("clips_metadata")
+    if isinstance(clips, dict):
+        options.append(clips.get("music_info"))
+    for info in options:
+        if not isinstance(info, dict):
+            continue
+        asset = info.get("music_asset_info")
+        play = info.get("music_consumption_info")
+        if not isinstance(asset, dict) or not isinstance(play, dict):
+            continue
+        muting = play.get("audio_muting_info")
+        if (play.get("should_mute_audio") is True
+                or play.get("allow_media_creation_with_music") is False
+                or isinstance(muting, dict) and muting.get("mute_audio") is True):
+            continue
+        start = play.get("audio_asset_start_time_in_ms", 0)
+        length = play.get("overlap_duration_in_ms")
+        if (type(start) is not int or type(length) is not int
+                or start not in range(0, 900001)
+                or length not in range(2000, 90001)):
+            continue
+        for field in ("progressive_download_url",
+                      "fast_start_progressive_download_url"):
+            url = asset.get(field)
+            if (_media_url(url) and not urlsplit(url).fragment
+                    and urlsplit(url).path.lower().endswith(".mp4")):
+                return {"url": url, "start_ms": start, "duration_ms": length}
+    return None
+
 def _api_json(url, cookies):
     parts = urlsplit(url).path.strip("/").split("/")
     if len(parts) != 2 or parts[0] not in {"reel", "p"}:
@@ -181,6 +216,22 @@ def _download_variant(candidates, extension, target, remaining, deadline):
     raise InstagramFetchFailure("too_large" if oversize else "unavailable")
 
 
+
+def download_music_audio(music, directory, remaining):
+    """Fetch only the post's validated Meta CDN audio MP4 into private cache."""
+    if (not isinstance(music, dict) or type(remaining) is not int
+            or remaining < 1024):
+        raise InstagramFetchFailure("unavailable")
+    url = music.get("url")
+    if (not _media_url(url) or urlsplit(url).fragment
+            or not urlsplit(url).path.lower().endswith(".mp4")
+            or type(music.get("start_ms")) is not int
+            or type(music.get("duration_ms")) is not int):
+        raise InstagramFetchFailure("unavailable")
+    return _download_variant(
+        [{"url": url}], "mp4", Path(directory) / "original-music",
+        min(remaining, 16 * 1024 * 1024), time.monotonic() + 22)
+
 def download_instagram_post(url, directory, cookies):
     """Download a single post/reel without embedding credentials in results."""
     if not isinstance(cookies, dict) or not cookies.get("sessionid"):
@@ -215,5 +266,8 @@ def download_instagram_post(url, directory, cookies):
         bytes_written = path.stat().st_size
         remaining -= bytes_written
         files.append(str(path))
+    single_photo = len(files) == 1 and Path(files[0]).suffix.lower() in {
+        ".jpg", ".jpeg", ".png", ".webp"}
     return {"files": files, "text": text, "music_seen": music_seen,
+            "music": _music_source(post) if single_photo and music_seen else None,
             "animations": []}

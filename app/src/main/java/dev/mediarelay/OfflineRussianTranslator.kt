@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * No server, proxy, external API key, or source-text upload.
- * Language packs are fetched on Wi-Fi only when the owner requests translation.
+ * Language packs are fetched on Wi-Fi only after the owner enables translation.
  * https://developers.google.com/ml-kit/language/translation/android
  * https://developer.android.com/reference/android/view/textclassifier/TextClassifier#detectLanguage(android.view.textclassifier.TextLanguage.Request)
  */
@@ -65,7 +65,7 @@ internal object OfflineRussianTranslator {
         // A Japanese post that mixes kana, kanji and Latin hashtags should
         // not be misclassified as Chinese because the kanji dominate.
         val script = guessScript(text)
-        if (script == "ja" || script == "ko") return script
+        if (script == "ja" || script == "ko" || script == "uk") return script
         // TextClassifier is on-device and doesn't require an extra bundled
         // language-identification library or network call (Android 10+).
         if (Build.VERSION.SDK_INT >= 29) {

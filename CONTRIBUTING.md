@@ -17,7 +17,7 @@ bounded downloads and the no-server design.
 Provide reproducible tests and document affected Android versions. Do not
 submit personal tokens, session cookies, real post text, device logs containing
 private data, local build caches or media files. Tests invoking Telegram must
-mock HTTPS, except for explicit owner-triggered manual acceptance.
+mock HTTPS.
 
 Code contributions should explain their security boundary and avoid adding
 hosted infrastructure or paid API keys. MediaRelay deliberately supports only
@@ -27,5 +27,4 @@ a small set of platforms.
 
 Original MediaRelay source is offered under `MIT` (see `LICENSE`).
 Third-party components retain their own licenses. Review
-`THIRD_PARTY_NOTICES.md` and `docs/RELEASE_READINESS.md` before distributing
-a combined APK; there are unresolved licensing questions.
+`THIRD_PARTY_NOTICES.md` before distributing a built APK.

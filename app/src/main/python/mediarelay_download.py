@@ -177,15 +177,19 @@ def download_share(shared_text, cache_root, native_quickjs="", instagram_cookie_
         authenticated = (_instagram_cookies(instagram_cookie_header)
                          if link.platform == "instagram" else {})
         engines = preferred_engines(link)
-        if authenticated and link.platform == "instagram" and link.kind in {
-                "reel", "photo_or_post"}:
-            engines = ("instagram-rest", "yt-dlp")
+        if authenticated and link.platform == "instagram":
+            # Reels can expose only a thumbnail through authenticated REST
+            # even when a playable video with original sound is available.
+            # Preserve the video-first behavior, then fall back to REST.
+            engines = (("yt-dlp", "instagram-rest") if link.kind == "reel"
+                       else ("instagram-rest", "yt-dlp"))
         for engine in engines:
             try:
                 download_order = None
                 body = ""
                 music_seen = False
                 animations = []
+                music_candidate = None
                 if engine in {"instagram-rest", "x-syndication", "x-fxtwitter"}:
                     if engine == "x-syndication":
                         media = download_x_post(link.url, directory)
@@ -197,6 +201,7 @@ def download_share(shared_text, cache_root, native_quickjs="", instagram_cookie_
                             link.url, directory, authenticated)
                     download_order = media["files"]
                     music_seen = media.get("music_seen") is True
+                    music_candidate = media.get("music")
                     animations = media.get("animations", [])
                     body = media.get("text", "")
                     if not isinstance(body, str) or len(body) > 20000:
@@ -233,6 +238,26 @@ def download_share(shared_text, cache_root, native_quickjs="", instagram_cookie_
                             "status": "text_ready", "source": link.url, "text": body,
                         })
                     raise
+                # Fetch optional soundtrack after image validation so the
+                # auxiliary audio file cannot corrupt the ordered media list.
+                music_file = None
+                if (engine == "instagram-rest" and len(files) == 1
+                        and files[0].suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+                        and isinstance(music_candidate, dict)):
+                    from mediarelay_instagram import download_music_audio
+                    room = MAX_TOTAL_BYTES - sum(p.stat().st_size for p in files)
+                    if room > 1024:
+                        try:
+                            candidate = Path(download_music_audio(
+                                music_candidate, directory, room))
+                            if (candidate.is_file() and not candidate.is_symlink()
+                                    and candidate.resolve().parent == directory
+                                    and candidate.suffix.lower() == ".mp4"
+                                    and 0 < candidate.stat().st_size <= room):
+                                music_file = candidate
+                        except Exception:
+                            # Missing or expired track: retain the real photo.
+                            pass
                 return json.dumps({
                     "status": "ready",
                     "source": link.url,
@@ -242,12 +267,21 @@ def download_share(shared_text, cache_root, native_quickjs="", instagram_cookie_
                     "animations": [str(p) for p in files if p in animation_paths],
                     "music_omitted": (
                         link.platform == "instagram" and music_seen
+                        and music_file is None
                         and all(p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
                                 for p in files)
                     ),
+                    **({
+                        "music_file": str(music_file),
+                        "music_start_ms": music_candidate["start_ms"],
+                        "music_duration_ms": music_candidate["duration_ms"],
+                    } if music_file is not None else {}),
                     "files": [str(p) for p in files],
                     "cache_dir": str(directory),
-                    "total_bytes": sum(p.stat().st_size for p in files),
+                    "total_bytes": (
+                        sum(p.stat().st_size for p in files)
+                        + (music_file.stat().st_size if music_file else 0)
+                    ),
                 })
             except Exception as exc:
                 # Never return extractor messages: URLs may contain signed query strings.

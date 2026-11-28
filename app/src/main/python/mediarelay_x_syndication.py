@@ -138,6 +138,11 @@ def _metadata(tweet_id):
     if (not isinstance(post, dict) or post.get("__typename") != "Tweet"
             or post.get("id_str") != tweet_id):
         raise XFetchFailure("unavailable")
+    # X exposes only a preview plus an ID for long-form note tweets in this
+    # public embed. A successful teaser must not block full-text fallback.
+    note = post.get("note_tweet")
+    if isinstance(note, dict) and note.get("id"):
+        raise XFetchFailure("unavailable")
     text = post.get("text", "")
     if not isinstance(text, str) or len(text) > 20000:
         raise XFetchFailure("text_too_long")

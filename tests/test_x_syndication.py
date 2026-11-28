@@ -114,6 +114,16 @@ class XEmbedTests(unittest.TestCase):
         self.assertEqual(result["text"], "Original post text")
         self.assertEqual(get.call_count, 1)
 
+    def test_long_note_reference_never_delivers_embed_teaser(self):
+        # X's public embed may contain only a teaser and a note_tweet ID.
+        post_body = json.loads(post([], text="First sentence only"))
+        post_body["note_tweet"] = {"id": "ONLY_REFERENCE_ID"}
+        with patch.object(x.requests, "get",
+                          return_value=Response(json.dumps(post_body).encode())) as get:
+            with self.assertRaisesRegex(x.XFetchFailure, "unavailable"):
+                x.download_x_post(POST, self.root)
+        self.assertEqual(get.call_count, 1)
+
     def test_unified_card_photo_is_media_not_text_only(self):
         # A public X post can attach a photo to a unified_card rather than
         # mediaDetails. Card media must be delivered as a separate file.

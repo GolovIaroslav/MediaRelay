@@ -159,6 +159,20 @@ class TransferService : Service() {
             }
         }
 
+        internal fun validatedMusicFile(directory: File, path: String,
+                                        photos: List<File>): File? {
+            if (path.isBlank() || path.length > 4096) return null
+            val source = File(path)
+            if (!source.isAbsolute || !source.isFile || source.extension.lowercase() != "mp4") {
+                return null
+            }
+            val canonical = source.canonicalFile
+            if (canonical != source.absoluteFile || canonical.parentFile != directory
+                || photos.any { it == canonical }
+                || canonical.length() !in 1..(16L * 1024L * 1024L)) return null
+            return canonical
+        }
+
         internal fun validatedMediaFiles(directory: File, files: JSONArray?): List<File>? {
             if (files == null || files.length() !in 1..MAX_MEDIA_ITEMS) return null
             val validated = mutableListOf<File>()
@@ -340,18 +354,22 @@ class TransferService : Service() {
         val sender = py.getModule("mediarelay_transfer")
         if (result.optString("status") == "text_ready") {
             val body = postText(result.optString("text")) ?: return "invalid_download"
+            val outgoing = AutoRussianDelivery.prepare(
+                applicationContext, body, store.isTranslateEnabled())
             val current = store.load() ?: return "blocked"
             if (current != pinnedRecipient || !store.isAutoSendEnabled() || expired) {
                 return "blocked"
             }
             val reply = JSONObject(sender.callAttr(
-                "send_verified_text", current.token, current.chatId, body
+                "send_verified_text", current.token, current.chatId, outgoing.text
             ).toString())
             return when (reply.optString("status")) {
                 "sent" -> {
-                    // Never treat a successful upload as failed if local
-                    // encrypted retention encounters an error.
+                    // Keep the original for an optional explicit retry.
                     runCatching { store.saveLastPostText(body) }
+                    if (outgoing.status != "disabled") {
+                        runCatching { store.setTranslateStatus(outgoing.status) }
+                    }
                     "sent_1"
                 }
                 "delivery_uncertain" -> "delivery_uncertain"
@@ -382,9 +400,27 @@ class TransferService : Service() {
             val prepared = if (result.optString("platform") == "instagram") {
                 prepareInstagramMedia(directory, validated) ?: return "invalid_download"
             } else validated
+            val musicAudio = if (result.has("music_file")) {
+                if (result.optString("platform") != "instagram" || prepared.size != 1
+                    || prepared[0].extension.lowercase() !in setOf("jpg", "jpeg", "png")
+                ) return "invalid_download"
+                validatedMusicFile(directory, result.optString("music_file"), prepared)
+                    ?: return "invalid_download"
+            } else null
+            // Only a single Instagram photo may be converted. Albums and real
+            // videos retain their existing paths, order and file types.
+            val converted = if (musicAudio != null) {
+                PhotoMusicVideo.compose(prepared[0], musicAudio, directory,
+                    result.optInt("music_start_ms", -1),
+                    result.optInt("music_duration_ms", -1))
+            } else null
+            val toSend = if (converted != null) listOf(converted) else prepared
+            val musicUnavailable = prepared.size == 1 &&
+                (result.optBoolean("music_omitted") ||
+                    (musicAudio != null && converted == null))
             val postText = postText(result.optString("text"))
-            if (isAlbumCandidate(prepared) && animations.isEmpty()) {
-                for (group in albumGroups(prepared)) {
+            if (isAlbumCandidate(toSend) && animations.isEmpty()) {
+                for (group in albumGroups(toSend)) {
                     // Check consent and the pinned chat before every album.
                     val current = store.load() ?: return if (sent > 0) "partial_send" else "blocked"
                     if (current != pinnedRecipient || !store.isAutoSendEnabled() || expired) {
@@ -408,7 +444,7 @@ class TransferService : Service() {
                         else -> return if (sent > 0) "partial_send" else "send_rejected"
                     }
                 }
-            } else for (file in prepared) {
+            } else for (file in toSend) {
                 // Recheck consent and recipient immediately before every network upload.
                 val current = store.load() ?: return "blocked"
                 if (current != pinnedRecipient || !store.isAutoSendEnabled() || expired) {
@@ -431,18 +467,23 @@ class TransferService : Service() {
                     else -> return if (sent > 0) "partial_send" else "send_rejected"
                 }
             }
-            // Only after all media uploads are confirmed: send original post text.
+            // After media uploads: translate and send one text-only message.
             if (postText != null) {
+                val outgoing = AutoRussianDelivery.prepare(
+                    applicationContext, postText, store.isTranslateEnabled())
                 val current = store.load() ?: return "partial_send"
                 if (current != pinnedRecipient || !store.isAutoSendEnabled() || expired) {
                     return "partial_send"
                 }
                 val reply = JSONObject(sender.callAttr(
-                    "send_verified_text", current.token, current.chatId, postText
+                    "send_verified_text", current.token, current.chatId, outgoing.text
                 ).toString())
                 when (reply.optString("status")) {
                     "sent" -> {
                         runCatching { store.saveLastPostText(postText) }
+                        if (outgoing.status != "disabled") {
+                            runCatching { store.setTranslateStatus(outgoing.status) }
+                        }
                     }
                     "delivery_uncertain" -> {
                         preserveCache = true
@@ -455,7 +496,8 @@ class TransferService : Service() {
                     else -> return "partial_send"
                 }
             }
-            return "sent_$sent"
+            return if (musicUnavailable) "sent_${sent}_music_unavailable"
+                   else "sent_$sent"
         } finally {
             // On unknown delivery never retry automatically; keep bounded private media.
             if (!preserveCache) directory.deleteRecursively()
